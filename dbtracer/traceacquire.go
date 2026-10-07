@@ -37,32 +37,37 @@ func (dt *dbTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, dat
 	if traceData == nil {
 		return
 	}
+	interval := time.Since(traceData.startTime)
 
 	span := trace.SpanFromContext(ctx)
 	defer span.End()
 
 	var logAttrs []slog.Attr
-	var level slog.Level
+	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
 	if data.Err != nil {
 		span.RecordError(data.Err)
-		span.SetStatus(codes.Error, data.Err.Error())
-
 		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-		level = slog.LevelError
+		if level == slog.LevelError {
+			span.SetStatus(codes.Error, data.Err.Error())
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
 	} else {
-		span.SetStatus(codes.Ok, "")
-		level = slog.LevelInfo
+		if level == slog.LevelError {
+			span.SetStatus(codes.Error, "")
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
 	}
-
 	dt.connAcquireCounter.Add(ctx, 1, metric.WithAttributes(
 		pgxPoolConnOperationAcquire,
 	))
 
-	dt.acquireConnectionHist.Record(ctx, time.Since(traceData.startTime).Seconds(),
+	dt.acquireConnectionHist.Record(ctx, interval.Seconds(),
 		metric.WithAttributes(dt.infoAttrs...))
 
-	if dt.shouldLog(data.Err) {
+	if shouldLog {
 		logAttrs = append(logAttrs, slog.Uint64("pid", uint64(extractConnectionID(data.Conn))))
 
 		dt.logger.LogAttrs(ctx, level,

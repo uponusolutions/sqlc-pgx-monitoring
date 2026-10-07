@@ -1,17 +1,19 @@
 package dbtracer
 
 import (
+	"context"
 	"log/slog"
+	"time"
 
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
 
-type ShouldLog func(err error) bool
+type Decider func(ctx context.Context, duration time.Duration, err error) (slog.Level, bool)
 
 type optionCtx struct {
 	name                  string
-	shouldLog             ShouldLog
+	decider               Decider
 	meterProvider         metric.MeterProvider
 	traceProvider         trace.TracerProvider
 	logger                *slog.Logger
@@ -23,9 +25,9 @@ type optionCtx struct {
 
 type Option func(*optionCtx)
 
-func WithShouldLog(shouldLog ShouldLog) Option {
+func WithDecider(shouldLog Decider) Option {
 	return func(oc *optionCtx) {
-		oc.shouldLog = shouldLog
+		oc.decider = shouldLog
 	}
 }
 

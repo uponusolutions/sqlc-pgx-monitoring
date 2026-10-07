@@ -39,7 +39,7 @@ type Tracer interface {
 // dbTracer implements pgx.QueryTracer, pgx.BatchTracer, pgx.ConnectTracer, and pgx.CopyFromTracer
 type dbTracer struct {
 	logger          *slog.Logger
-	shouldLog       ShouldLog
+	shouldLog       Decider
 	databaseName    string
 	logArgs         bool
 	logArgsLenLimit int
@@ -68,8 +68,8 @@ func NewDBTracer(
 
 	optCtx := optionCtx{
 		name: "github.com/amirsalarsafaei/sqlc-pgx-monitoring",
-		shouldLog: func(_ error) bool {
-			return true
+		decider: func(_ context.Context, _ time.Duration, _ error) (slog.Level, bool) {
+			return slog.LevelInfo, true
 		},
 		meterProvider:   otel.GetMeterProvider(),
 		traceProvider:   otel.GetTracerProvider(),
@@ -128,7 +128,7 @@ func NewDBTracer(
 	return &dbTracer{
 		logger:                optCtx.logger,
 		databaseName:          databaseName,
-		shouldLog:             optCtx.shouldLog,
+		shouldLog:             optCtx.decider,
 		logArgs:               optCtx.logArgs,
 		logArgsLenLimit:       optCtx.logArgsLenLimit,
 		dbOperationsHist:      histogram.Float64Histogram,
@@ -155,15 +155,20 @@ const (
 	dbTracerAcquireCtxKey
 )
 
-func (dt *dbTracer) recordSpanError(span trace.Span, err error) {
-	if err != nil {
-		span.RecordError(err)
+func (dt *dbTracer) recordSpanError(span trace.Span, statusError bool, err error) {
+	if err == nil {
+		return
+	}
+	span.RecordError(err)
+	if statusError {
 		span.SetStatus(codes.Error, err.Error())
+	} else {
+		span.SetStatus(codes.Ok, "")
+	}
 
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			span.SetAttributes(DBStatusCodeKey.String(pgErr.Code))
-		}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		span.SetAttributes(DBStatusCodeKey.String(pgErr.Code))
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -61,7 +62,7 @@ func newTracerWithoutTracing(t *testing.T, opts ...Option) (Tracer, *recordingHa
 	base := []Option{
 		WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))),
 		WithLogger(slog.New(logs)),
-		WithShouldLog(func(error) bool { return true }),
+		WithDecider(func(context.Context, time.Duration, error) (slog.Level, bool) { return slog.LevelInfo, true }),
 	}
 
 	tracer, err := NewDBTracer("test_db", append(base, opts...)...)

@@ -69,19 +69,21 @@ func (dt *dbTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.
 	defer span.End()
 
 	var logAttrs []slog.Attr
-	var level slog.Level
+	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
 	if data.Err != nil {
-		dt.recordSpanError(span, data.Err)
+		dt.recordSpanError(span, level == slog.LevelError, data.Err)
 		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-		level = slog.LevelError
 	} else {
-		span.SetStatus(codes.Ok, "")
+		if level == slog.LevelError {
+			span.SetStatus(codes.Error, "")
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
 		logAttrs = append(logAttrs, slog.String("commandTag", data.CommandTag.String()))
-		level = slog.LevelInfo
 	}
 
-	if dt.shouldLog(data.Err) {
+	if shouldLog {
 		if traceData.qMD != nil {
 			logAttrs = append(logAttrs,
 				slog.String("query_name", traceData.qMD.name),

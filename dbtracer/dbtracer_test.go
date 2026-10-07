@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -42,7 +43,7 @@ type DBTracerSuite struct {
 	meterProvider   metric.MeterProvider
 	metricReader    *sdkmetric.ManualReader
 	histogram       metric.Float64Histogram
-	shouldLog       func() ShouldLog
+	decider         func() Decider
 	logger          *slog.Logger
 	ctx             context.Context
 	pgxConn         *pgx.Conn
@@ -124,9 +125,12 @@ func (s *DBTracerSuite) SetupTest() {
 	s.Require().NoError(err)
 
 	s.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	s.shouldLog = func() ShouldLog {
-		return func(err error) bool {
-			return true
+	s.decider = func() Decider {
+		return func(_ context.Context, _ time.Duration, err error) (slog.Level, bool) {
+			if err != nil {
+				return slog.LevelError, true
+			}
+			return slog.LevelInfo, true
 		}
 	}
 
@@ -135,7 +139,7 @@ func (s *DBTracerSuite) SetupTest() {
 		WithTraceProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
 		WithLogger(s.logger),
-		WithShouldLog(s.shouldLog()),
+		WithDecider(s.decider()),
 	)
 	s.Require().NoError(err)
 
@@ -184,7 +188,9 @@ func (s *DBTracerSuite) TestNewDBTracer() {
 			databaseName: "test_db",
 			opts: []Option{
 				WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-				WithShouldLog(func(err error) bool { return err != nil }),
+				WithDecider(func(_ context.Context, _ time.Duration, err error) (slog.Level, bool) {
+					return slog.LevelInfo, err != nil
+				}),
 				WithLogArgs(true),
 				WithLogArgsLenLimit(256),
 				WithIncludeSQLText(true),
@@ -932,12 +938,14 @@ func (s *DBTracerSuite) TestLoggerBehavior() {
 // Test coverage for missing options and edge cases
 func (s *DBTracerSuite) TestNewDBTracerWithAllOptions() {
 	customLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	customShouldLog := func(err error) bool { return err != nil }
+	customShouldLog := func(_ context.Context, _ time.Duration, err error) (slog.Level, bool) {
+		return slog.LevelInfo, err != nil
+	}
 
 	tracer, err := NewDBTracer(
 		"test_db",
 		WithLogger(customLogger),
-		WithShouldLog(customShouldLog),
+		WithDecider(customShouldLog),
 		WithMeterProvider(s.meterProvider),
 		WithTraceProvider(s.tracerProvider),
 		WithLogArgs(false),
@@ -1056,7 +1064,7 @@ func (s *DBTracerSuite) TestRecordSpanErrorWithPgError() {
 	dbTracer := s.dbTracer.(*dbTracer)
 
 	// Test with nil error (should not record anything)
-	dbTracer.recordSpanError(span, nil)
+	dbTracer.recordSpanError(span, true, nil)
 
 	// End the span and check it has no error status
 	span.End()
@@ -1092,7 +1100,7 @@ func (s *DBTracerSuite) TestRecordSpanErrorWithPgError() {
 		Code:     "23505",
 		Message:  "duplicate key value violates unique constraint",
 	})
-	dbTracer.recordSpanError(span, testErr)
+	dbTracer.recordSpanError(span, true, testErr)
 	span.End()
 
 	spans = s.spanRecorder.Ended()
@@ -1120,7 +1128,7 @@ func (s *DBTracerSuite) TestRecordSpanErrorSetsPgStatusCode() {
 
 	dbTracer := s.dbTracer.(*dbTracer)
 	pgErr := &pgconn.PgError{Severity: "ERROR", Code: "23505", Message: "duplicate key value"}
-	dbTracer.recordSpanError(span, fmt.Errorf("creating user: %w", pgErr))
+	dbTracer.recordSpanError(span, true, fmt.Errorf("creating user: %w", pgErr))
 	span.End()
 
 	spans := s.spanRecorder.Ended()
@@ -1209,7 +1217,7 @@ func (s *DBTracerSuite) TestTraceBatchStart_WithSpanNameSuffix() {
 		s.defaultDBName,
 		WithTraceProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
-		WithShouldLog(s.shouldLog()),
+		WithDecider(s.decider()),
 		WithLogger(s.logger),
 		WithIncludeSpanNameSuffix(true),
 	)
@@ -1285,13 +1293,13 @@ func (s *DBTracerSuite) TestTraceWithIncludeSQLText() {
 }
 
 func (s *DBTracerSuite) TestShouldLogFunctionality() {
-	customShouldLog := func(err error) bool {
-		return err != nil && !errors.Is(err, pgx.ErrNoRows)
+	customShouldLog := func(_ context.Context, _ time.Duration, err error) (slog.Level, bool) {
+		return slog.LevelInfo, err != nil && !errors.Is(err, pgx.ErrNoRows)
 	}
 
 	tracer, err := NewDBTracer(
 		"test_db",
-		WithShouldLog(customShouldLog),
+		WithDecider(customShouldLog),
 		WithMeterProvider(s.meterProvider),
 		WithTraceProvider(s.tracerProvider),
 	)
@@ -1299,9 +1307,12 @@ func (s *DBTracerSuite) TestShouldLogFunctionality() {
 
 	dbTracer := tracer.(*dbTracer)
 
-	s.True(dbTracer.shouldLog(errors.New("some error")))
-	s.False(dbTracer.shouldLog(pgx.ErrNoRows))
-	s.False(dbTracer.shouldLog(nil))
+	_, log := dbTracer.shouldLog(nil, 0, errors.New("some error"))
+	s.True(log)
+	_, log = dbTracer.shouldLog(nil, 0, pgx.ErrNoRows)
+	s.False(log)
+	_, log = dbTracer.shouldLog(nil, 0, nil)
+	s.False(log)
 }
 
 func (s *DBTracerSuite) TestTraceQueryStart_WithSpanNameSuffix() {
@@ -1309,7 +1320,7 @@ func (s *DBTracerSuite) TestTraceQueryStart_WithSpanNameSuffix() {
 		s.defaultDBName,
 		WithTraceProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
-		WithShouldLog(s.shouldLog()),
+		WithDecider(s.decider()),
 		WithLogger(s.logger),
 		WithIncludeSpanNameSuffix(true),
 	)
@@ -1357,7 +1368,7 @@ func (s *DBTracerSuite) TestTracePrepareStart() {
 		s.defaultDBName,
 		WithTraceProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
-		WithShouldLog(s.shouldLog()),
+		WithDecider(s.decider()),
 		WithLogger(s.logger),
 	)
 	s.Require().NoError(err)
@@ -1403,7 +1414,7 @@ func (s *DBTracerSuite) TestTraceBatchQuery() {
 		s.defaultDBName,
 		WithTraceProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
-		WithShouldLog(s.shouldLog()),
+		WithDecider(s.decider()),
 		WithLogger(s.logger),
 	)
 	s.Require().NoError(err)
@@ -1437,7 +1448,7 @@ func (s *DBTracerSuite) TestTraceAcquire() {
 		s.defaultDBName,
 		WithTraceProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
-		WithShouldLog(s.shouldLog()),
+		WithDecider(s.decider()),
 		WithLogger(s.logger),
 	)
 	s.Require().NoError(err)

@@ -44,18 +44,20 @@ func (dt *dbTracer) TraceConnectEnd(ctx context.Context, data pgx.TraceConnectEn
 	defer span.End()
 
 	var logAttrs []slog.Attr
-	var level slog.Level
+	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
 	if data.Err != nil {
-		dt.recordSpanError(span, data.Err)
+		dt.recordSpanError(span, level == slog.LevelError, data.Err)
 		logAttrs = append(logAttrs, slog.Any("error", data.Err))
-		level = slog.LevelError
 	} else {
-		span.SetStatus(codes.Ok, "")
-		level = slog.LevelInfo
+		if level == slog.LevelError {
+			span.SetStatus(codes.Error, "")
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
 	}
 
-	if dt.shouldLog(data.Err) {
+	if shouldLog {
 		logAttrs = append(logAttrs,
 			slog.String("host", traceData.connConfig.Host),
 			slog.Uint64("port", uint64(traceData.connConfig.Port)),

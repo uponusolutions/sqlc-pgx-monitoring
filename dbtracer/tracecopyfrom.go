@@ -41,27 +41,29 @@ func (dt *dbTracer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, data p
 	if copyFromData == nil {
 		return
 	}
+	interval := time.Since(copyFromData.startTime)
 
 	span := trace.SpanFromContext(ctx)
 	defer span.End()
 
-	interval := time.Since(copyFromData.startTime)
 	dt.recordDBOperationHistogramMetric(ctx, "copy_from", nil, interval, data.Err)
 
 	var logAttrs []slog.Attr
-	var level slog.Level
+	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
 	if data.Err != nil {
-		dt.recordSpanError(span, data.Err)
+		dt.recordSpanError(span, level == slog.LevelError, data.Err)
 		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-		level = slog.LevelError
 	} else {
-		span.SetStatus(codes.Ok, "")
+		if level == slog.LevelError {
+			span.SetStatus(codes.Error, "")
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
 		logAttrs = append(logAttrs, slog.Int64("rowCount", data.CommandTag.RowsAffected()))
-		level = slog.LevelInfo
 	}
 
-	if dt.shouldLog(data.Err) {
+	if shouldLog {
 		logAttrs = append(logAttrs, slog.Any("tableName", copyFromData.TableName),
 			slog.Any("columnNames", copyFromData.ColumnNames),
 			slog.Duration("time", interval),

@@ -84,25 +84,34 @@ func (dt *dbTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pg
 	if traceData.batchIndex >= len(traceData.batchQuerySpans) {
 		return
 	}
+	interval := time.Since(traceData.startTime)
 
 	span := traceData.batchQuerySpans[traceData.batchIndex]
 	defer span.End()
+
 	traceData.batchIndex++
 
 	var logAttrs []slog.Attr
-	var level slog.Level
+	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
+
 	if data.Err != nil {
-		span.SetStatus(codes.Error, data.Err.Error())
 		span.RecordError(data.Err)
+		if level == slog.LevelError {
+			span.SetStatus(codes.Error, data.Err.Error())
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
 		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-		level = slog.LevelError
 	} else {
-		span.SetStatus(codes.Ok, "")
+		if level == slog.LevelError {
+			span.SetStatus(codes.Error, "")
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
 		logAttrs = append(logAttrs, slog.String("commandTag", data.CommandTag.String()))
-		level = slog.LevelInfo
 	}
 
-	if dt.shouldLog(data.Err) {
+	if shouldLog {
 		logAttrs = append(logAttrs, slog.String("sql", data.SQL),
 			slog.Any("args", dt.logQueryArgs(data.Args)),
 			slog.Uint64("pid", uint64(extractConnectionID(conn))),
@@ -120,27 +129,28 @@ func (dt *dbTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.
 	if traceData == nil {
 		return
 	}
+	interval := time.Since(traceData.startTime)
 
 	span := trace.SpanFromContext(ctx)
 	defer span.End()
 
-	interval := time.Since(traceData.startTime)
-
 	dt.recordDBOperationHistogramMetric(ctx, "batch", traceData.qMD, interval, data.Err)
 
 	var logAttrs []slog.Attr
-	var level slog.Level
+	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
 	if data.Err != nil {
-		dt.recordSpanError(span, data.Err)
+		dt.recordSpanError(span, level == slog.LevelError, data.Err)
 		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-		level = slog.LevelError
 	} else {
-		span.SetStatus(codes.Ok, "")
-		level = slog.LevelInfo
+		if level == slog.LevelError {
+			span.SetStatus(codes.Error, "")
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
 	}
 
-	if dt.shouldLog(data.Err) {
+	if shouldLog {
 		logAttrs = append(logAttrs, slog.Duration("interval", interval),
 			slog.Uint64("pid", uint64(extractConnectionID(conn))),
 		)

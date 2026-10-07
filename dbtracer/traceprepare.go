@@ -62,27 +62,29 @@ func (dt *dbTracer) TracePrepareEnd(
 	if traceData == nil {
 		return
 	}
+	interval := time.Since(traceData.startTime)
 
 	span := trace.SpanFromContext(ctx)
 	defer span.End()
 
-	interval := time.Since(traceData.startTime)
 	dt.recordDBOperationHistogramMetric(ctx, "prepare", traceData.qMD, interval, data.Err)
 
 	var logAttrs []slog.Attr
-	var level slog.Level
+	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
 	if data.Err != nil {
-		dt.recordSpanError(span, data.Err)
+		dt.recordSpanError(span, level == slog.LevelError, data.Err)
 		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-		level = slog.LevelError
 	} else {
-		span.SetStatus(codes.Ok, "")
+		if level == slog.LevelError {
+			span.SetStatus(codes.Error, "")
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
 		logAttrs = append(logAttrs, slog.Bool("alreadyPrepared", data.AlreadyPrepared))
-		level = slog.LevelInfo
 	}
 
-	if dt.shouldLog(data.Err) {
+	if shouldLog {
 		logAttrs = append(logAttrs, slog.String("statement_name", traceData.statementName),
 			slog.String("sql", traceData.sql),
 			slog.Duration("time", interval),
