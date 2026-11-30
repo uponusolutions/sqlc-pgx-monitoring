@@ -36,15 +36,15 @@ type Tracer interface {
 	pgxpool.ReleaseTracer
 }
 
-// dbTracer implements pgx.QueryTracer, pgx.BatchTracer, pgx.ConnectTracer, and pgx.CopyFromTracer
+var _ Tracer = (*dbTracer)(nil)
+
 type dbTracer struct {
 	logger          *slog.Logger
 	shouldLog       Decider
-	databaseName    string
 	logArgs         bool
 	logArgsLenLimit int
 
-	dbOperationsHist metric.Float64Histogram
+	dbOperationsHist dbconv.ClientOperationDuration
 
 	acquireConnectionHist metric.Float64Histogram
 	connAcquireCounter    metric.Int64Counter
@@ -52,12 +52,14 @@ type dbTracer struct {
 
 	infoAttrs []attribute.KeyValue
 
-	traceProvider         trace.TracerProvider
-	traceLibraryName      string
+	tracer                trace.Tracer
 	includeQueryText      bool
 	includeSpanNameSuffix bool
 }
 
+// NewDBTracer creates a tracer that records spans, metrics and logs for pgx
+// and pgxpool operations. databaseName is reported as the db.namespace
+// attribute and must not be empty.
 func NewDBTracer(
 	databaseName string,
 	opts ...Option,
@@ -67,16 +69,15 @@ func NewDBTracer(
 	}
 
 	optCtx := optionCtx{
-		name: "github.com/uponusolutions/sqlc-pgx-monitoring",
-		decider: func(_ context.Context, _ time.Duration, _ error) (slog.Level, bool) {
-			return slog.LevelInfo, true
-		},
-		meterProvider:   otel.GetMeterProvider(),
-		traceProvider:   otel.GetTracerProvider(),
-		logArgs:         true,
-		logArgsLenLimit: 64,
-		logger:          slog.Default(),
-		includeSQLText:  false,
+		name:             "github.com/uponusolutions/sqlc-pgx-monitoring",
+		decider:          DefaultDecider,
+		meterProvider:    otel.GetMeterProvider(),
+		tracerProvider:   otel.GetTracerProvider(),
+		logArgs:          true,
+		logArgsLenLimit:  defaultLogArgsLenLimit,
+		logger:           slog.Default(),
+		includeSQLText:   false,
+		bucketBoundaries: defaultBucketBoundaries,
 	}
 	for _, opt := range opts {
 		opt(&optCtx)
@@ -85,9 +86,8 @@ func NewDBTracer(
 	meter := optCtx.meterProvider.Meter(optCtx.name)
 
 	histogram, err := dbconv.NewClientOperationDuration(meter,
-		metric.WithExplicitBucketBoundaries(defaultBucketBoundaries...),
+		metric.WithExplicitBucketBoundaries(optCtx.bucketBoundaries...),
 	)
-
 	if err != nil {
 		return nil, fmt.Errorf("initializing histogram meter: %w", err)
 	}
@@ -96,7 +96,7 @@ func NewDBTracer(
 		"pgx.pool.trace.acquire.duration",
 		metric.WithDescription("time taken to acquire a connection from the pool"),
 		metric.WithUnit("s"),
-		metric.WithExplicitBucketBoundaries(defaultBucketBoundaries...),
+		metric.WithExplicitBucketBoundaries(optCtx.bucketBoundaries...),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("initializing trace connection acquire meter: %w", err)
@@ -127,13 +127,11 @@ func NewDBTracer(
 
 	return &dbTracer{
 		logger:                optCtx.logger,
-		databaseName:          databaseName,
 		shouldLog:             optCtx.decider,
 		logArgs:               optCtx.logArgs,
 		logArgsLenLimit:       optCtx.logArgsLenLimit,
-		dbOperationsHist:      histogram.Float64Histogram,
-		traceProvider:         optCtx.traceProvider,
-		traceLibraryName:      optCtx.name,
+		dbOperationsHist:      histogram,
+		tracer:                optCtx.tracerProvider.Tracer(optCtx.name),
 		includeQueryText:      optCtx.includeSQLText,
 		includeSpanNameSuffix: optCtx.includeSpanNameSuffix,
 		infoAttrs:             infoSet.ToSlice(),
@@ -155,19 +153,92 @@ const (
 	dbTracerAcquireCtxKey
 )
 
-// setSpanStatus records the error on the span and sets the span status based
-// on the decider's result. If the decider decided not to log (shouldLog is
-// false), neither the error is recorded nor the status is set. The postgres
-// error code attribute is always attached if available.
-func (dt *dbTracer) setSpanStatus(span trace.Span, level slog.Level, shouldLog bool, err error) {
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			span.SetAttributes(DBStatusCodeKey.String(pgErr.Code))
-		}
+func (dt *dbTracer) startSpan(
+	ctx context.Context,
+	name string,
+	attrs []attribute.KeyValue,
+	opts ...trace.SpanStartOption,
+) (context.Context, trace.Span) {
+	opts = append(opts,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(dt.infoAttrs...),
+		trace.WithAttributes(attrs...),
+	)
+
+	return dt.tracer.Start(ctx, name, opts...)
+}
+
+func sqlcAttributes(qMD *queryMetadata) []attribute.KeyValue {
+	if qMD == nil {
+		return nil
 	}
 
-	if !shouldLog {
+	return []attribute.KeyValue{
+		SQLCQueryNameKey.String(qMD.name),
+		SQLCQueryCommandKey.String(qMD.command),
+		semconv.DBOperationName(qMD.name),
+	}
+}
+
+func (dt *dbTracer) queryAttributes(qMD *queryMetadata, sql string) []attribute.KeyValue {
+	attrs := sqlcAttributes(qMD)
+	if dt.includeQueryText {
+		attrs = append(attrs, semconv.DBQueryText(sql))
+	}
+
+	return attrs
+}
+
+// decision is the outcome of the Decider for a single operation.
+type decision struct {
+	level slog.Level
+	// record reports whether the error is recorded on the span and the span
+	// status is set.
+	record bool
+	// log reports whether a log line is written. It is only true if record
+	// is true and the logger is enabled for level.
+	log bool
+}
+
+// decide runs the Decider for an operation and checks whether the logger is
+// enabled for the resulting level, so log attributes are only built if they
+// are actually written.
+func (dt *dbTracer) decide(ctx context.Context, duration time.Duration, err error) decision {
+	level, record := dt.shouldLog(ctx, duration, err)
+
+	return decision{
+		level:  level,
+		record: record,
+		log:    record && dt.logger.Enabled(ctx, level),
+	}
+}
+
+// log writes a log line for an operation if the decision allows it. The
+// error, if any, is appended as the "error" attribute.
+func (dt *dbTracer) log(ctx context.Context, dec decision, msg string, err error, attrs ...slog.Attr) {
+	if !dec.log {
+		return
+	}
+
+	if err != nil {
+		attrs = append(attrs, slog.Any("error", err))
+	}
+
+	dt.logger.LogAttrs(ctx, dec.level, msg, attrs...)
+}
+
+// setSpanStatus records the error on the span and sets the span status to
+// error if the decision's level is slog.LevelError. Following the
+// OpenTelemetry spec for instrumentation libraries, the status is left unset
+// otherwise. If the Decider decided not to log, neither the error is recorded
+// nor the status set. The postgres error code attribute is always attached if
+// available.
+func (dt *dbTracer) setSpanStatus(span trace.Span, dec decision, err error) {
+	if code := pgErrorCode(err); code != "" {
+		span.SetAttributes(DBStatusCodeKey.String(code))
+	}
+
+	if !dec.record {
 		return
 	}
 
@@ -175,15 +246,24 @@ func (dt *dbTracer) setSpanStatus(span trace.Span, level slog.Level, shouldLog b
 		span.RecordError(err)
 	}
 
-	if level == slog.LevelError {
+	if dec.level == slog.LevelError {
 		var desc string
 		if err != nil {
 			desc = err.Error()
 		}
 		span.SetStatus(codes.Error, desc)
-	} else {
-		span.SetStatus(codes.Ok, "")
 	}
+}
+
+// pgErrorCode returns the SQLSTATE code of err if it wraps a *pgconn.PgError,
+// otherwise an empty string.
+func pgErrorCode(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+
+	return ""
 }
 
 func (dt *dbTracer) recordDBOperationHistogramMetric(ctx context.Context,
@@ -193,12 +273,23 @@ func (dt *dbTracer) recordDBOperationHistogramMetric(ctx context.Context,
 		PGXOperationTypeKey.String(pgxOperation),
 	}
 
+	if err != nil {
+		if code := pgErrorCode(err); code != "" {
+			attrs = append(attrs,
+				dt.dbOperationsHist.AttrResponseStatusCode(code),
+				dt.dbOperationsHist.AttrErrorType(dbconv.ErrorTypeAttr(code)),
+			)
+		} else {
+			attrs = append(attrs, semconv.ErrorType(err))
+		}
+	}
+
 	if qMD != nil {
 		attrs = append(attrs, SQLCQueryNameKey.String(qMD.name),
 			SQLCQueryCommandKey.String(qMD.command))
 	}
 
-	dt.dbOperationsHist.Record(ctx, duration.Seconds(),
+	dt.dbOperationsHist.Inst().Record(ctx, duration.Seconds(),
 		metric.WithAttributes(dt.infoAttrs...),
 		metric.WithAttributes(attrs...))
 }
@@ -216,15 +307,23 @@ func pgxStatusFromErr(err error) string {
 	return "UNKNOWN_ERROR"
 }
 
-func (dt *dbTracer) logQueryArgs(args []any) []any {
+// appendArgsAttr appends the query arguments as the "args" attribute if
+// argument logging is enabled.
+func (dt *dbTracer) appendArgsAttr(attrs []slog.Attr, args []any) []slog.Attr {
 	if !dt.logArgs {
-		return nil
+		return attrs
 	}
 
+	return append(attrs, slog.Any("args", dt.logQueryArgs(args)))
+}
+
+// logQueryArgs formats query arguments for logging, hex encoding []byte
+// values and truncating long strings and []byte values.
+func (dt *dbTracer) logQueryArgs(args []any) []any {
 	logArgs := make([]any, 0, len(args))
 	limit := dt.logArgsLenLimit
-	if limit == 0 {
-		limit = 64 // default limit if not set
+	if limit <= 0 {
+		limit = defaultLogArgsLenLimit
 	}
 
 	for _, a := range args {
@@ -260,10 +359,6 @@ func (dt *dbTracer) spanName(operationName string, qMD *queryMetadata) string {
 	}
 
 	return fmt.Sprintf("%s %s", operationName, qMD.name)
-}
-
-func (dt *dbTracer) getTracer() trace.Tracer {
-	return dt.traceProvider.Tracer(dt.traceLibraryName)
 }
 
 func extractConnectionID(conn *pgx.Conn) uint32 {

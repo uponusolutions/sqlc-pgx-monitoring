@@ -82,13 +82,13 @@ SELECT * FROM users WHERE id = $1`
 		opts []Option
 	}{
 		{
-			// No WithTraceProvider: falls back to otel.GetTracerProvider(),
+			// No WithTracerProvider: falls back to otel.GetTracerProvider(),
 			// which is a no-op until the application installs a real one.
 			name: "tracer provider left at the global default",
 		},
 		{
 			name: "explicit no-op tracer provider",
-			opts: []Option{WithTraceProvider(noop.NewTracerProvider())},
+			opts: []Option{WithTracerProvider(noop.NewTracerProvider())},
 		},
 	}
 
@@ -162,7 +162,7 @@ SELECT * FROM users WHERE id = $1`
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tracer, logs, _ := newTracerWithoutTracing(t, WithTraceProvider(noop.NewTracerProvider()))
+			tracer, logs, _ := newTracerWithoutTracing(t, WithTracerProvider(noop.NewTracerProvider()))
 
 			tt.run(tracer)
 

@@ -2,18 +2,24 @@ package dbtracer
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
+var errBatchQueryNotExecuted = errors.New("batch query not executed")
+
 type traceBatchData struct {
-	startTime    time.Time // 24 bytes
-	lastQueryEnd time.Time // 24 bytes
+	span         trace.Span
+	startTime    time.Time
+	lastQueryEnd time.Time
 	qMD          *queryMetadata
+	queuedSQL    []string
+	queryIndex   int
+	ended        bool
 }
 
 var (
@@ -21,40 +27,40 @@ var (
 	pgxOperationBatchQuery = PGXOperationTypeKey.String("batch.query")
 )
 
-func (dt *dbTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, batch pgx.TraceBatchStartData) context.Context {
+func (dt *dbTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	// sqlc does not allow mixing different queries in the same batch, so every
 	// queued query shares the same operation name. We derive it from the first
 	// query and use it to name the batch span, matching the per-query spans.
+	var queuedSQL []string
+	if data.Batch != nil {
+		queuedSQL = make([]string, len(data.Batch.QueuedQueries))
+		for i, q := range data.Batch.QueuedQueries {
+			queuedSQL[i] = q.SQL
+		}
+	}
+
 	var batchQMD *queryMetadata
-	if batch.Batch != nil && len(batch.Batch.QueuedQueries) > 0 {
-		batchQMD = queryMetadataFromSQL(batch.Batch.QueuedQueries[0].SQL)
+	if len(queuedSQL) > 0 {
+		batchQMD = queryMetadataFromSQL(queuedSQL[0])
 	}
 
-	ctx, span := dt.getTracer().Start(ctx, dt.spanName("postgresql.batch", batchQMD),
-		trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(dt.infoAttrs...),
-		trace.WithAttributes(pgxOperationBatch))
-
-	if batchQMD != nil {
-		span.SetAttributes(
-			SQLCQueryNameKey.String(batchQMD.name),
-			SQLCQueryCommandKey.String(batchQMD.command),
-			semconv.DBOperationName(batchQMD.name),
-		)
-	}
+	ctx, span := dt.startSpan(ctx, dt.spanName("postgresql.batch", batchQMD),
+		append(sqlcAttributes(batchQMD), pgxOperationBatch))
 
 	now := time.Now()
 
 	return context.WithValue(ctx, dbTracerBatchCtxKey, &traceBatchData{
+		span:         span,
 		startTime:    now,
 		lastQueryEnd: now,
 		qMD:          batchQMD,
+		queuedSQL:    queuedSQL,
 	})
 }
 
 func (dt *dbTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	traceData, ok := ctx.Value(dbTracerBatchCtxKey).(*traceBatchData)
-	if !ok || traceData == nil {
+	if !ok || traceData == nil || traceData.ended {
 		return
 	}
 
@@ -64,82 +70,80 @@ func (dt *dbTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pg
 	now := time.Now()
 	interval := now.Sub(start)
 	traceData.lastQueryEnd = now
+	traceData.queryIndex++
 
-	qMD := queryMetadataFromSQL(data.SQL)
+	dec := dt.decide(ctx, interval, data.Err)
+	dt.recordBatchQuerySpan(ctx, data.SQL, start, now, dec, data.Err)
 
-	_, span := dt.getTracer().Start(ctx, dt.spanName("postgresql.batch.query", qMD),
-		trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithTimestamp(start),
-		trace.WithAttributes(dt.infoAttrs...),
-		trace.WithAttributes(pgxOperationBatchQuery))
-	defer span.End(trace.WithTimestamp(now))
-
-	if qMD != nil {
-		span.SetAttributes(
-			SQLCQueryNameKey.String(qMD.name),
-			SQLCQueryCommandKey.String(qMD.command),
-			semconv.DBOperationName(qMD.name),
-		)
-	}
-
-	if dt.includeQueryText {
-		span.SetAttributes(semconv.DBQueryText(data.SQL))
+	if !dec.log {
+		return
 	}
 
 	var logAttrs []slog.Attr
-	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
-
-	dt.setSpanStatus(span, level, shouldLog, data.Err)
-
-	if data.Err != nil {
-		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-	} else {
+	if data.Err == nil {
 		logAttrs = append(logAttrs, slog.String("commandTag", data.CommandTag.String()))
 	}
+	logAttrs = append(logAttrs,
+		slog.String("sql", data.SQL),
+		slog.Duration("time", interval),
+		slog.Uint64("pid", uint64(extractConnectionID(conn))),
+	)
 
-	if shouldLog {
-		logAttrs = append(logAttrs, slog.String("sql", data.SQL),
-			slog.Any("args", dt.logQueryArgs(data.Args)),
-			slog.Duration("time", interval),
-			slog.Uint64("pid", uint64(extractConnectionID(conn))),
-		)
+	logAttrs = dt.appendArgsAttr(logAttrs, data.Args)
 
-		dt.logger.LogAttrs(ctx, level,
-			"batch query",
-			logAttrs...,
-		)
-	}
+	dt.log(ctx, dec, "batch query", data.Err, logAttrs...)
 }
 
 func (dt *dbTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	traceData, ok := ctx.Value(dbTracerBatchCtxKey).(*traceBatchData)
-	if !ok || traceData == nil {
+	// pgx calls TraceBatchEnd twice when SendBatch fails early: once from
+	// SendBatch itself and once more when the batch results are closed.
+	if !ok || traceData == nil || traceData.ended {
 		return
 	}
-	interval := time.Since(traceData.startTime)
+	traceData.ended = true
 
-	span := trace.SpanFromContext(ctx)
-	defer span.End()
-
+	now := time.Now()
+	interval := now.Sub(traceData.startTime)
 	dt.recordDBOperationHistogramMetric(ctx, "batch", traceData.qMD, interval, data.Err)
 
-	var logAttrs []slog.Attr
-	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
-
-	dt.setSpanStatus(span, level, shouldLog, data.Err)
-
-	if data.Err != nil {
-		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
+	// pgx stops reporting queued queries after the first failure. Record the
+	// remaining ones as failed so it is visible which queries did not run.
+	if traceData.queryIndex < len(traceData.queuedSQL) {
+		pendingErr := data.Err
+		if pendingErr == nil {
+			pendingErr = errBatchQueryNotExecuted
+		}
+		dec := dt.decide(ctx, 0, pendingErr)
+		for _, sql := range traceData.queuedSQL[traceData.queryIndex:] {
+			dt.recordBatchQuerySpan(ctx, sql, traceData.lastQueryEnd, now, dec, pendingErr)
+		}
+		traceData.queryIndex = len(traceData.queuedSQL)
 	}
 
-	if shouldLog {
-		logAttrs = append(logAttrs, slog.Duration("interval", interval),
-			slog.Uint64("pid", uint64(extractConnectionID(conn))),
-		)
+	dec := dt.decide(ctx, interval, data.Err)
+	dt.setSpanStatus(traceData.span, dec, data.Err)
+	traceData.span.End()
 
-		dt.logger.LogAttrs(ctx, level,
-			"batch end",
-			logAttrs...,
-		)
-	}
+	dt.log(ctx, dec, "batch end", data.Err,
+		slog.Duration("time", interval),
+		slog.Uint64("pid", uint64(extractConnectionID(conn))),
+	)
+}
+
+func (dt *dbTracer) recordBatchQuerySpan(
+	ctx context.Context,
+	sql string,
+	start, end time.Time,
+	dec decision,
+	err error,
+) {
+	qMD := queryMetadataFromSQL(sql)
+
+	_, span := dt.startSpan(ctx, dt.spanName("postgresql.batch.query", qMD),
+		append(dt.queryAttributes(qMD, sql), pgxOperationBatchQuery),
+		trace.WithTimestamp(start))
+
+	dt.setSpanStatus(span, dec, err)
+	span.End(trace.WithTimestamp(end))
 }

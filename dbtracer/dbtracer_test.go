@@ -136,7 +136,7 @@ func (s *DBTracerSuite) SetupTest() {
 
 	s.dbTracer, err = NewDBTracer(
 		s.defaultDBName,
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
 		WithLogger(s.logger),
 		WithDecider(s.decider()),
@@ -218,7 +218,7 @@ func (s *DBTracerSuite) TestNewDBTracer() {
 			// Use real providers from the suite setup
 			opts := append(tt.opts,
 				WithMeterProvider(s.meterProvider),
-				WithTraceProvider(s.tracerProvider),
+				WithTracerProvider(s.tracerProvider),
 			)
 			tracer, err := NewDBTracer(tt.databaseName, opts...)
 
@@ -285,7 +285,7 @@ func (s *DBTracerSuite) TestTraceQueryEnd_Success() {
 	s.Require().Len(spans, 1)
 	span := spans[0]
 	s.Equal("postgresql.query", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	// Check span attributes
 	attrs := span.Attributes()
@@ -375,6 +375,7 @@ func (s *DBTracerSuite) TestTraceQueryEnd_Error() {
 		semconv.DBNamespace(s.defaultDBName),
 		pgxOperationQuery,
 		PGXStatusKey.String("UNKNOWN_ERROR"),
+		semconv.ErrorType(errors.New("")),
 		SQLCQueryNameKey.String(s.defaultQuerySQL.name),
 		SQLCQueryCommandKey.String(s.defaultQuerySQL.command),
 	)
@@ -397,7 +398,7 @@ func (s *DBTracerSuite) TestTraceQueryDuration() {
 	s.Require().Len(spans, 1)
 	span := spans[0]
 	s.Equal("postgresql.query", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	// Check that duration is positive (actual execution time)
 	duration := span.EndTime().Sub(span.StartTime())
@@ -440,7 +441,7 @@ func (s *DBTracerSuite) TestTraceBatchDuration() {
 	s.Equal("postgresql.batch.query", spans[0].Name())
 	span := spans[1]
 	s.Equal("postgresql.batch", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	// Check span attributes
 	attrs := span.Attributes()
@@ -491,7 +492,7 @@ func (s *DBTracerSuite) TestTracePrepareWithDuration() {
 	s.Require().Len(spans, 1)
 	span := spans[0]
 	s.Equal("postgresql.prepare", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	// Check span attributes
 	attrs := span.Attributes()
@@ -548,7 +549,7 @@ func (s *DBTracerSuite) TestTracePrepareAlreadyPrepared() {
 	s.Require().Len(spans, 1)
 	span := spans[0]
 	s.Equal("postgresql.prepare", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	attrs := span.Attributes()
 	attrMap := make(map[attribute.Key]string)
@@ -640,6 +641,7 @@ func (s *DBTracerSuite) TestTracePrepareError() {
 		semconv.DBNamespace(s.defaultDBName),
 		pgxOperationPrepare,
 		PGXStatusKey.String("UNKNOWN_ERROR"),
+		semconv.ErrorType(errors.New("")),
 		SQLCQueryNameKey.String(s.defaultQuerySQL.name),
 		SQLCQueryCommandKey.String(s.defaultQuerySQL.command),
 	)
@@ -663,7 +665,7 @@ func (s *DBTracerSuite) TestTraceConnectSuccess() {
 	s.Require().Len(spans, 1)
 	span := spans[0]
 	s.Equal("postgresql.connect", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	// Check span attributes
 	attrs := span.Attributes()
@@ -749,6 +751,7 @@ func (s *DBTracerSuite) TestTraceConnectError() {
 		semconv.DBNamespace(s.defaultDBName),
 		pgxOperationConnect,
 		PGXStatusKey.String("UNKNOWN_ERROR"),
+		semconv.ErrorType(errors.New("")),
 	)
 	s.EqualAttributeSet(expectedAttrs, point.Attributes)
 }
@@ -772,7 +775,7 @@ func (s *DBTracerSuite) TestTraceCopyFromSuccess() {
 	s.Require().Len(spans, 1)
 	span := spans[0]
 	s.Equal("postgresql.copy_from", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	// Check span attributes
 	attrs := span.Attributes()
@@ -864,6 +867,7 @@ func (s *DBTracerSuite) TestTraceCopyFromError() {
 		semconv.DBNamespace(s.defaultDBName),
 		pgxOperationCopyFrom,
 		PGXStatusKey.String("UNKNOWN_ERROR"),
+		semconv.ErrorType(errors.New("")),
 	)
 	s.EqualAttributeSet(expectedAttrs, point.Attributes)
 }
@@ -898,7 +902,7 @@ func (s *DBTracerSuite) TestTraceConcurrent() {
 	// Verify all spans have correct attributes
 	for _, span := range spans {
 		s.Equal("postgresql.query", span.Name())
-		s.Equal(codes.Ok, span.Status().Code)
+		s.Equal(codes.Unset, span.Status().Code)
 
 		attrs := span.Attributes()
 		attrMap := s.attributesToMap(attrs)
@@ -948,7 +952,7 @@ func (s *DBTracerSuite) TestNewDBTracerWithAllOptions() {
 		WithLogger(customLogger),
 		WithDecider(customShouldLog),
 		WithMeterProvider(s.meterProvider),
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 		WithLogArgs(false),
 		WithLogArgsLenLimit(128),
 		WithIncludeSQLText(true),
@@ -971,15 +975,15 @@ func (s *DBTracerSuite) TestLogQueryArgsWithDifferentTypes() {
 		"test_db",
 		WithLogArgs(false),
 		WithMeterProvider(s.meterProvider),
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 	)
 	s.NoError(err)
 
 	dbTracerImpl := tracer.(*dbTracer)
 
-	// Should return nil when logArgs is false
-	result := dbTracerImpl.logQueryArgs([]any{"test", 123, []byte("data")})
-	s.Nil(result)
+	// Should not add the args attribute when logArgs is false
+	attrs := dbTracerImpl.appendArgsAttr(nil, []any{"test", 123, []byte("data")})
+	s.Empty(attrs)
 
 	// Test with logArgs enabled and different data types
 	tracer2, err := NewDBTracer(
@@ -987,7 +991,7 @@ func (s *DBTracerSuite) TestLogQueryArgsWithDifferentTypes() {
 		WithLogArgs(true),
 		WithLogArgsLenLimit(10),
 		WithMeterProvider(s.meterProvider),
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 	)
 	s.NoError(err)
 
@@ -1003,7 +1007,11 @@ func (s *DBTracerSuite) TestLogQueryArgsWithDifferentTypes() {
 		nil,
 	}
 
-	result = dbTracer2.logQueryArgs(args)
+	attrs = dbTracer2.appendArgsAttr(nil, args)
+	s.Require().Len(attrs, 1)
+	s.Equal("args", attrs[0].Key)
+
+	result := dbTracer2.logQueryArgs(args)
 	s.NotNil(result)
 	s.Len(result, len(args))
 
@@ -1065,7 +1073,7 @@ func (s *DBTracerSuite) TestRecordSpanErrorWithPgError() {
 	dbTracer := s.dbTracer.(*dbTracer)
 
 	// Test with nil error (should not record anything)
-	dbTracer.setSpanStatus(span, slog.LevelError, false, nil)
+	dbTracer.setSpanStatus(span, decision{level: slog.LevelError, record: false}, nil)
 
 	// End the span and check it has no error status
 	span.End()
@@ -1101,7 +1109,7 @@ func (s *DBTracerSuite) TestRecordSpanErrorWithPgError() {
 		Code:     "23505",
 		Message:  "duplicate key value violates unique constraint",
 	})
-	dbTracer.setSpanStatus(span, slog.LevelError, true, testErr)
+	dbTracer.setSpanStatus(span, decision{level: slog.LevelError, record: true}, testErr)
 	span.End()
 
 	spans = s.spanRecorder.Ended()
@@ -1129,7 +1137,7 @@ func (s *DBTracerSuite) TestRecordSpanErrorSetsPgStatusCode() {
 
 	dbTracer := s.dbTracer.(*dbTracer)
 	pgErr := &pgconn.PgError{Severity: "ERROR", Code: "23505", Message: "duplicate key value"}
-	dbTracer.setSpanStatus(span, slog.LevelError, true, fmt.Errorf("creating user: %w", pgErr))
+	dbTracer.setSpanStatus(span, decision{level: slog.LevelError, record: true}, fmt.Errorf("creating user: %w", pgErr))
 	span.End()
 
 	spans := s.spanRecorder.Ended()
@@ -1179,7 +1187,7 @@ func (s *DBTracerSuite) TestTraceBatchWithMultipleQueries() {
 	s.Require().Len(spans, 3)
 
 	s.Equal("postgresql.batch.query", spans[0].Name())
-	s.Equal(codes.Ok, spans[0].Status().Code)
+	s.Equal(codes.Unset, spans[0].Status().Code)
 
 	s.Equal("postgresql.batch.query", spans[1].Name())
 	s.Equal(codes.Error, spans[1].Status().Code)
@@ -1216,7 +1224,7 @@ func (s *DBTracerSuite) TestTraceBatchWithMultipleQueries() {
 func (s *DBTracerSuite) TestTraceBatchStart_WithSpanNameSuffix() {
 	tracer, err := NewDBTracer(
 		s.defaultDBName,
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
 		WithDecider(s.decider()),
 		WithLogger(s.logger),
@@ -1285,7 +1293,7 @@ func (s *DBTracerSuite) TestTraceWithIncludeSQLText() {
 		"test_db",
 		WithIncludeSQLText(true),
 		WithMeterProvider(s.meterProvider),
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 	)
 	s.NoError(err)
 
@@ -1302,7 +1310,7 @@ func (s *DBTracerSuite) TestShouldLogFunctionality() {
 		"test_db",
 		WithDecider(customShouldLog),
 		WithMeterProvider(s.meterProvider),
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 	)
 	s.NoError(err)
 
@@ -1319,7 +1327,7 @@ func (s *DBTracerSuite) TestShouldLogFunctionality() {
 func (s *DBTracerSuite) TestTraceQueryStart_WithSpanNameSuffix() {
 	tracer, err := NewDBTracer(
 		s.defaultDBName,
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
 		WithDecider(s.decider()),
 		WithLogger(s.logger),
@@ -1347,7 +1355,7 @@ func (s *DBTracerSuite) TestTraceQueryStart_WithSpanNameSuffix() {
 	s.Require().Len(spans, 1)
 	span := spans[0]
 	s.Equal("postgresql.query get_users", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	attrs := span.Attributes()
 	attrMap := make(map[attribute.Key]string)
@@ -1367,7 +1375,7 @@ func (s *DBTracerSuite) TestTracePrepareStart() {
 	// Create tracer with appendQueryNameToSpan enabled
 	tracer, err := NewDBTracer(
 		s.defaultDBName,
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
 		WithDecider(s.decider()),
 		WithLogger(s.logger),
@@ -1396,7 +1404,7 @@ func (s *DBTracerSuite) TestTracePrepareStart() {
 	s.Require().Len(spans, 1)
 	span := spans[0]
 	s.Equal("postgresql.prepare", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	attrs := span.Attributes()
 	attrMap := s.attributesToMap(attrs)
@@ -1413,7 +1421,7 @@ func (s *DBTracerSuite) TestTraceBatchQuery() {
 	// Create tracer with appendQueryNameToSpan enabled
 	tracer, err := NewDBTracer(
 		s.defaultDBName,
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
 		WithDecider(s.decider()),
 		WithLogger(s.logger),
@@ -1435,7 +1443,7 @@ func (s *DBTracerSuite) TestTraceBatchQuery() {
 	s.Equal("postgresql.batch.query", spans[0].Name())
 	span := spans[1]
 	s.Equal("postgresql.batch", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	attrs := span.Attributes()
 	attrMap := s.attributesToMap(attrs)
@@ -1448,7 +1456,7 @@ func (s *DBTracerSuite) TestTraceBatchQuery() {
 func (s *DBTracerSuite) TestTraceAcquire() {
 	tracer, err := NewDBTracer(
 		s.defaultDBName,
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 		WithMeterProvider(s.meterProvider),
 		WithDecider(s.decider()),
 		WithLogger(s.logger),
@@ -1463,7 +1471,7 @@ func (s *DBTracerSuite) TestTraceAcquire() {
 
 	span := spans[0]
 	s.Equal("pgxpool.acquire", span.Name())
-	s.Equal(codes.Ok, span.Status().Code)
+	s.Equal(codes.Unset, span.Status().Code)
 
 	attrs := span.Attributes()
 	s.Len(attrs, 3)
@@ -1530,7 +1538,7 @@ func (s *DBTracerSuite) TestDeciderNoLogSkipsSpanErrorAndStatus() {
 			return slog.LevelError, false
 		}),
 		WithMeterProvider(s.meterProvider),
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 	)
 	s.Require().NoError(err)
 
@@ -1575,15 +1583,15 @@ func (s *DBTracerSuite) TestTraceBatchQuerySpansAreSequentialChildren() {
 	time.Sleep(10 * time.Millisecond)
 	s.dbTracer.TraceBatchQuery(ctx, s.pgxConn, pgx.TraceBatchQueryData{SQL: s.defaultQuerySQL.statement})
 	// The third query never reports back because the batch is aborted.
-	s.dbTracer.TraceBatchEnd(ctx, s.pgxConn, pgx.TraceBatchEndData{Err: errors.New("aborted")})
+	abortErr := errors.New("aborted")
+	s.dbTracer.TraceBatchEnd(ctx, s.pgxConn, pgx.TraceBatchEndData{Err: abortErr})
 
 	spans := s.spanRecorder.Ended()
-	// Only queries that reported back get a span, plus the batch span; no span is left unfinished.
-	s.Require().Len(spans, 3)
-	first, second, batchSpan := spans[0], spans[1], spans[2]
+	s.Require().Len(spans, 4)
+	first, second, pending, batchSpan := spans[0], spans[1], spans[2], spans[3]
 	s.Equal("postgresql.batch", batchSpan.Name())
 
-	for _, qs := range []sdktrace.ReadOnlySpan{first, second} {
+	for _, qs := range []sdktrace.ReadOnlySpan{first, second, pending} {
 		s.Equal("postgresql.batch.query", qs.Name())
 		s.Equal(batchSpan.SpanContext().SpanID(), qs.Parent().SpanID())
 		s.Equal(s.defaultQuerySQL.name, s.attributesToMap(qs.Attributes())[SQLCQueryNameKey].AsString())
@@ -1594,7 +1602,30 @@ func (s *DBTracerSuite) TestTraceBatchQuerySpansAreSequentialChildren() {
 	s.Equal(first.EndTime(), second.StartTime())
 	s.GreaterOrEqual(first.EndTime().Sub(first.StartTime()), 10*time.Millisecond)
 	s.GreaterOrEqual(second.EndTime().Sub(second.StartTime()), 10*time.Millisecond)
-	s.False(second.EndTime().After(batchSpan.EndTime()))
+
+	// The query that never ran is recorded with the batch error, after the last executed one.
+	s.Equal(second.EndTime(), pending.StartTime())
+	s.False(pending.EndTime().After(batchSpan.EndTime()))
+	s.Equal(codes.Error, pending.Status().Code)
+	s.Equal(abortErr.Error(), pending.Status().Description)
+}
+
+func (s *DBTracerSuite) TestTraceBatchEndMarksUnreportedQueriesAsNotExecuted() {
+	batch := &pgx.Batch{}
+	batch.Queue(s.defaultQuerySQL.statement, 1)
+	batch.Queue(s.defaultQuerySQL.statement, 2)
+
+	ctx := s.dbTracer.TraceBatchStart(s.ctx, s.pgxConn, pgx.TraceBatchStartData{Batch: batch})
+	s.dbTracer.TraceBatchQuery(ctx, s.pgxConn, pgx.TraceBatchQueryData{SQL: s.defaultQuerySQL.statement})
+	// Results closed early without an error: the second query was never executed.
+	s.dbTracer.TraceBatchEnd(ctx, s.pgxConn, pgx.TraceBatchEndData{})
+
+	spans := s.spanRecorder.Ended()
+	s.Require().Len(spans, 3)
+	s.Equal(codes.Unset, spans[0].Status().Code)
+	s.Equal(codes.Error, spans[1].Status().Code)
+	s.Equal(errBatchQueryNotExecuted.Error(), spans[1].Status().Description)
+	s.Equal(codes.Unset, spans[2].Status().Code)
 }
 
 func (s *DBTracerSuite) TestPoolCountersIncludeDBAttributes() {
@@ -1634,7 +1665,7 @@ func (s *DBTracerSuite) TestTraceBatchQueryPassesPerQueryDurationToDecider() {
 			return slog.LevelInfo, true
 		}),
 		WithMeterProvider(s.meterProvider),
-		WithTraceProvider(s.tracerProvider),
+		WithTracerProvider(s.tracerProvider),
 	)
 	s.Require().NoError(err)
 
@@ -1661,7 +1692,7 @@ func (s *DBTracerSuite) TestTraceBatchQueryIncludesQueryText() {
 			s.defaultDBName,
 			WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 			WithMeterProvider(s.meterProvider),
-			WithTraceProvider(s.tracerProvider),
+			WithTracerProvider(s.tracerProvider),
 			WithIncludeSQLText(include),
 		)
 		s.Require().NoError(err)
@@ -1680,4 +1711,106 @@ func (s *DBTracerSuite) TestTraceBatchQueryIncludesQueryText() {
 			s.Equal(s.defaultQuerySQL.statement, text.AsString())
 		}
 	}
+}
+
+func (s *DBTracerSuite) TestTraceBatchEndCalledTwiceIsRecordedOnce() {
+	s.resetRecorders()
+
+	batch := &pgx.Batch{}
+	batch.Queue(s.defaultQuerySQL.statement, 1)
+
+	ctx := s.dbTracer.TraceBatchStart(s.ctx, s.pgxConn, pgx.TraceBatchStartData{Batch: batch})
+	// pgx reports an early SendBatch failure once from SendBatch and again on Close.
+	s.dbTracer.TraceBatchEnd(ctx, s.pgxConn, pgx.TraceBatchEndData{Err: errors.New("early")})
+	s.dbTracer.TraceBatchEnd(ctx, s.pgxConn, pgx.TraceBatchEndData{Err: errors.New("early")})
+	s.dbTracer.TraceBatchQuery(ctx, s.pgxConn, pgx.TraceBatchQueryData{SQL: s.defaultQuerySQL.statement})
+
+	// The batch span plus one span for the query that never ran; nothing twice.
+	spans := s.spanRecorder.Ended()
+	s.Require().Len(spans, 2)
+	s.Equal("postgresql.batch.query", spans[0].Name())
+	s.Equal("postgresql.batch", spans[1].Name())
+
+	points := s.getHistogramPoints()
+	s.Require().Len(points, 1)
+	s.Equal(uint64(1), points[0].Count)
+}
+
+func (s *DBTracerSuite) TestTraceAcquireRecordsStatus() {
+	s.resetRecorders()
+
+	ctx := s.dbTracer.TraceAcquireStart(s.ctx, s.pgxPool, pgxpool.TraceAcquireStartData{})
+	s.dbTracer.TraceAcquireEnd(ctx, s.pgxPool, pgxpool.TraceAcquireEndData{Err: errors.New("pool closed")})
+
+	seen := 0
+	for _, m := range s.getMetrics() {
+		var attrs []attribute.Set
+		switch d := m.Data.(type) {
+		case metricdata.Sum[int64]:
+			if m.Name != "pgx.pool.trace.acquire.count" {
+				continue
+			}
+			for _, p := range d.DataPoints {
+				attrs = append(attrs, p.Attributes)
+			}
+		case metricdata.Histogram[float64]:
+			if m.Name != "pgx.pool.trace.acquire.duration" {
+				continue
+			}
+			for _, p := range d.DataPoints {
+				attrs = append(attrs, p.Attributes)
+			}
+		default:
+			continue
+		}
+		s.Require().Len(attrs, 1, m.Name)
+		status, ok := attrs[0].Value(PGXStatusKey)
+		s.True(ok, m.Name)
+		s.Equal("UNKNOWN_ERROR", status.AsString(), m.Name)
+		seen++
+	}
+	s.Equal(2, seen)
+}
+
+func (s *DBTracerSuite) TestTraceConnectWithoutConfigDoesNotPanic() {
+	ctx := s.dbTracer.TraceConnectStart(s.ctx, pgx.TraceConnectStartData{})
+	s.NotPanics(func() {
+		s.dbTracer.TraceConnectEnd(ctx, pgx.TraceConnectEndData{})
+	})
+	s.Len(s.spanRecorder.Ended(), 1)
+}
+
+func (s *DBTracerSuite) TestTracePrepareIncludesQueryText() {
+	tracer, err := NewDBTracer(
+		s.defaultDBName,
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		WithMeterProvider(s.meterProvider),
+		WithTracerProvider(s.tracerProvider),
+		WithIncludeSQLText(true),
+	)
+	s.Require().NoError(err)
+
+	ctx := tracer.TracePrepareStart(s.ctx, s.pgxConn, pgx.TracePrepareStartData{
+		Name: "stmt",
+		SQL:  s.defaultQuerySQL.statement,
+	})
+	tracer.TracePrepareEnd(ctx, s.pgxConn, pgx.TracePrepareEndData{})
+
+	spans := s.spanRecorder.Ended()
+	s.Require().Len(spans, 1)
+	s.Equal(s.defaultQuerySQL.statement, s.attributesToMap(spans[0].Attributes())[semconv.DBQueryTextKey].AsString())
+}
+
+func (s *DBTracerSuite) TestEndHookEndsItsOwnSpanEvenIfContextSpanChanged() {
+	ctx := s.dbTracer.TraceQueryStart(s.ctx, s.pgxConn, pgx.TraceQueryStartData{SQL: s.defaultQuerySQL.statement})
+
+	// Some caller code starts another span on the returned context before the
+	// query ends; the query span must still be the one that gets ended.
+	ctx, other := s.tracerProvider.Tracer("other").Start(ctx, "other")
+	s.dbTracer.TraceQueryEnd(ctx, s.pgxConn, pgx.TraceQueryEndData{})
+
+	spans := s.spanRecorder.Ended()
+	s.Require().Len(spans, 1)
+	s.Equal("postgresql.query", spans[0].Name())
+	other.End()
 }

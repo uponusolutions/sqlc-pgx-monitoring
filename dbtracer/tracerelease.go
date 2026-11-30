@@ -9,8 +9,7 @@ import (
 
 var pgxPoolConnOperationReleased = PGXPoolConnOperationKey.String("release")
 
-// TraceRelease implements Tracer.
-func (dt *dbTracer) TraceRelease(pool *pgxpool.Pool, data pgxpool.TraceReleaseData) {
+func (dt *dbTracer) TraceRelease(_ *pgxpool.Pool, _ pgxpool.TraceReleaseData) {
 	dt.connReleaseCounter.Add(context.Background(), 1,
 		metric.WithAttributes(dt.infoAttrs...),
 		metric.WithAttributes(pgxPoolConnOperationReleased),

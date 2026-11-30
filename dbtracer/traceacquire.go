@@ -6,63 +6,49 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
 
-var (
-	pgxPoolConnOperationAcquire = PGXPoolConnOperationKey.String("acquire")
-)
+var pgxPoolConnOperationAcquire = PGXPoolConnOperationKey.String("acquire")
 
 type traceAcquireData struct {
+	span      trace.Span
 	startTime time.Time
 }
 
-// TraceAcquireStart implements Tracer.
-func (dt *dbTracer) TraceAcquireStart(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireStartData) context.Context {
-	ctx, _ = dt.getTracer().Start(ctx, "pgxpool.acquire", trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(
-			dt.infoAttrs...,
-		), trace.WithAttributes(pgxPoolConnOperationAcquire))
+func (dt *dbTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	ctx, span := dt.startSpan(ctx, "pgxpool.acquire", []attribute.KeyValue{pgxPoolConnOperationAcquire})
 
 	return context.WithValue(ctx, dbTracerAcquireCtxKey, &traceAcquireData{
+		span:      span,
 		startTime: time.Now(),
 	})
 }
 
-// TraceAcquireEnd implements Tracer.
-func (dt *dbTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+func (dt *dbTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	traceData, ok := ctx.Value(dbTracerAcquireCtxKey).(*traceAcquireData)
 	if !ok || traceData == nil {
 		return
 	}
+
 	interval := time.Since(traceData.startTime)
-
-	span := trace.SpanFromContext(ctx)
-	defer span.End()
-
-	var logAttrs []slog.Attr
-	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
-
-	dt.setSpanStatus(span, level, shouldLog, data.Err)
-
-	if data.Err != nil {
-		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-	}
+	status := PGXStatusKey.String(pgxStatusFromErr(data.Err))
 	dt.connAcquireCounter.Add(ctx, 1,
 		metric.WithAttributes(dt.infoAttrs...),
-		metric.WithAttributes(pgxPoolConnOperationAcquire),
+		metric.WithAttributes(pgxPoolConnOperationAcquire, status),
+	)
+	dt.acquireConnectionHist.Record(ctx, interval.Seconds(),
+		metric.WithAttributes(dt.infoAttrs...),
+		metric.WithAttributes(pgxPoolConnOperationAcquire, status),
 	)
 
-	dt.acquireConnectionHist.Record(ctx, interval.Seconds(),
-		metric.WithAttributes(dt.infoAttrs...))
+	dec := dt.decide(ctx, interval, data.Err)
+	dt.setSpanStatus(traceData.span, dec, data.Err)
+	traceData.span.End()
 
-	if shouldLog {
-		logAttrs = append(logAttrs, slog.Uint64("pid", uint64(extractConnectionID(data.Conn))))
-
-		dt.logger.LogAttrs(ctx, level,
-			"acquire connection",
-			logAttrs...,
-		)
-	}
+	dt.log(ctx, dec, "acquire connection", data.Err,
+		slog.Uint64("pid", uint64(extractConnectionID(data.Conn))),
+	)
 }

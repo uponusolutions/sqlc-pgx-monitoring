@@ -4,7 +4,10 @@ import (
 	"regexp"
 )
 
-// sqlc queries are declared after a sql command in the form of -- name: TheQueryName :type
+// queryNameRegex matches the comment sqlc puts in front of every generated
+// query, e.g. "-- name: GetUser :one". The comment must be at the very start
+// of the SQL; queries with anything before it, such as leading whitespace or
+// another comment, get no sqlc metadata (no query name or command attributes).
 var queryNameRegex = regexp.MustCompile(`^(?:--|/\*)\s+name:\s+(?P<name>\w+) :(?P<command>\w+)`)
 
 type queryMetadata struct {

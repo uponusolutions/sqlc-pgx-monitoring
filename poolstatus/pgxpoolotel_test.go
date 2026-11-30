@@ -90,12 +90,14 @@ func (s *PoolStatusTestSuite) SetupTest() {
 	s.stater = &mockStater{stats: s.stats}
 }
 
+const testPoolName = "test-pool"
+
 func TestPoolStatusSuite(t *testing.T) {
 	suite.Run(t, new(PoolStatusTestSuite))
 }
 
 func (s *PoolStatusTestSuite) TestRegisterMetrics_DefaultOptions() {
-	err := register(s.stater, WithMeterProvider(s.provider))
+	_, err := register(s.stater, testPoolName, WithMeterProvider(s.provider))
 	s.Require().NoError(err, "Register should not return an error")
 
 	rm := s.collectMetrics()
@@ -108,7 +110,7 @@ func (s *PoolStatusTestSuite) TestRegisterMetrics_WithAttributes() {
 		attribute.String("service.name", "my-app"),
 	}
 
-	err := register(s.stater,
+	_, err := register(s.stater, testPoolName,
 		WithMeterProvider(s.provider),
 		WithAttributes(commonAttrs...),
 	)
@@ -118,10 +120,25 @@ func (s *PoolStatusTestSuite) TestRegisterMetrics_WithAttributes() {
 	s.assertAllMetrics(rm.ScopeMetrics[0], s.stats, commonAttrs)
 }
 
+func (s *PoolStatusTestSuite) TestRegisterMetrics_WithAttributesAccumulate() {
+	_, err := register(s.stater, testPoolName,
+		WithMeterProvider(s.provider),
+		WithAttributes(attribute.String("db.instance", "test-db")),
+		WithAttributes(attribute.String("service.name", "my-app")),
+	)
+	s.Require().NoError(err, "Register should not return an error")
+
+	rm := s.collectMetrics()
+	s.assertAllMetrics(rm.ScopeMetrics[0], s.stats, []attribute.KeyValue{
+		attribute.String("db.instance", "test-db"),
+		attribute.String("service.name", "my-app"),
+	})
+}
+
 func (s *PoolStatusTestSuite) TestRegisterMetrics_ErrorOnRegistration() {
 	mockProvider := &erroringMeterProvider{err: errors.New("registration failed")}
 
-	err := register(s.stater, WithMeterProvider(mockProvider))
+	_, err := register(s.stater, testPoolName, WithMeterProvider(mockProvider))
 
 	s.Require().Error(err)
 	s.Assert().ErrorContains(err, "failed to create usage metric")
@@ -146,7 +163,7 @@ func (s *PoolStatusTestSuite) assertAllMetrics(scopeMetrics metricdata.ScopeMetr
 
 	s.assertCountMetric(metrics, stats, commonAttrs)
 	s.assertMaxConnsMetric(metrics, stats, commonAttrs)
-	s.assertPendingMetric(metrics, stats, commonAttrs)
+	s.assertConstructingMetric(metrics, stats, commonAttrs)
 	s.assertAcquireCountMetric(metrics, stats, commonAttrs)
 	s.assertCanceledAcquireCountMetric(metrics, stats, commonAttrs)
 	s.assertWaitedForAcquireCountMetric(metrics, stats, commonAttrs)
@@ -169,9 +186,10 @@ func (s *PoolStatusTestSuite) findMetric(name string, metrics []metricdata.Metri
 
 func (s *PoolStatusTestSuite) assertCommonAttributes(pointAttrs attribute.Set, commonAttrs []attribute.KeyValue) {
 	s.T().Helper()
-	if commonAttrs == nil {
-		return // Nothing to check
-	}
+	poolName, ok := pointAttrs.Value("db.client.connection.pool.name")
+	s.Require().True(ok, "pool name attribute not found")
+	s.Assert().Equal(testPoolName, poolName.AsString())
+
 	for _, attr := range commonAttrs {
 		val, ok := pointAttrs.Value(attr.Key)
 		s.Require().True(ok, "common attribute '%s' not found", attr.Key)
@@ -191,7 +209,7 @@ func (s *PoolStatusTestSuite) assertCountMetric(metrics []metricdata.Metrics, st
 
 	var idlePoint, usedPoint metricdata.DataPoint[int64]
 	for _, p := range sum.DataPoints {
-		if state, ok := p.Attributes.Value("state"); ok {
+		if state, ok := p.Attributes.Value("db.client.connection.state"); ok {
 			if state.AsString() == "idle" {
 				idlePoint = p
 			} else if state.AsString() == "used" {
@@ -217,10 +235,11 @@ func (s *PoolStatusTestSuite) assertMaxConnsMetric(metrics []metricdata.Metrics,
 	s.assertCommonAttributes(gauge[0].Attributes, attrs)
 }
 
-func (s *PoolStatusTestSuite) assertPendingMetric(metrics []metricdata.Metrics, stats Stat, attrs []attribute.KeyValue) {
+func (s *PoolStatusTestSuite) assertConstructingMetric(metrics []metricdata.Metrics, stats Stat, attrs []attribute.KeyValue) {
 	s.T().Helper()
-	m := s.findMetric(dbconv.ClientConnectionPendingRequests{}.Name(), metrics)
-	s.Assert().Equal(dbconv.ClientConnectionPendingRequests{}.Description(), m.Description)
+	m := s.findMetric("pgx.pool.connections.constructing", metrics)
+	s.Assert().Equal("Number of connections that are currently being constructed.", m.Description)
+	s.Assert().Equal("{connection}", m.Unit)
 	gauge := s.getIntSumDataPoints(m)
 	s.Assert().Equal(int64(stats.ConstructingConns()), gauge[0].Value)
 	s.assertCommonAttributes(gauge[0].Attributes, attrs)
@@ -264,7 +283,7 @@ func (s *PoolStatusTestSuite) assertConnsCreatedMetric(metrics []metricdata.Metr
 
 func (s *PoolStatusTestSuite) assertAcquireDurationMetric(metrics []metricdata.Metrics, stats Stat, attrs []attribute.KeyValue) {
 	s.T().Helper()
-	m := s.findMetric("pgx.pool.acquire.duration", metrics)
+	m := s.findMetric("pgx.pool.acquire.time", metrics)
 	s.Assert().Equal("Total duration of all successful acquires from the pool.", m.Description)
 	sum := s.getFloatSumDataPoints(m)
 	s.Assert().Equal(stats.AcquireDuration().Seconds(), sum[0].Value)
@@ -273,7 +292,7 @@ func (s *PoolStatusTestSuite) assertAcquireDurationMetric(metrics []metricdata.M
 
 func (s *PoolStatusTestSuite) assertWaitedForAcquireDurationMetric(metrics []metricdata.Metrics, stats Stat, attrs []attribute.KeyValue) {
 	s.T().Helper()
-	m := s.findMetric("pgx.pool.acquire.wait.duration", metrics)
+	m := s.findMetric("pgx.pool.acquire.wait.time", metrics)
 	s.Assert().Equal("The cumulative time successful acquires from the pool waited for a resource to be released or constructed because the pool was empty.", m.Description)
 	sum := s.getFloatSumDataPoints(m)
 	s.Assert().Equal(stats.EmptyAcquireWaitTime().Seconds(), sum[0].Value)
@@ -307,14 +326,6 @@ func (s *PoolStatusTestSuite) assertConnsDestroyedMetric(metrics []metricdata.Me
 	s.Require().NotNil(idlePoint.Attributes, "idletime point not found")
 	s.Assert().Equal(stats.MaxIdleDestroyCount(), idlePoint.Value)
 	s.assertCommonAttributes(idlePoint.Attributes, attrs)
-}
-
-func (s *PoolStatusTestSuite) getGaugeDataPoints(m metricdata.Metrics) []metricdata.DataPoint[int64] {
-	s.T().Helper()
-	gauge, ok := m.Data.(metricdata.Gauge[int64])
-	s.Require().True(ok, "metric '%s' should be a Gauge[int64]", m.Name)
-	s.Require().Len(gauge.DataPoints, 1)
-	return gauge.DataPoints
 }
 
 func (s *PoolStatusTestSuite) getIntSumDataPoints(m metricdata.Metrics) []metricdata.DataPoint[int64] {
@@ -356,4 +367,39 @@ func (m *erroringMeter) Int64ObservableUpDownCounter(
 	options ...otelmetric.Int64ObservableUpDownCounterOption,
 ) (otelmetric.Int64ObservableUpDownCounter, error) {
 	return nil, m.err
+}
+
+func (s *PoolStatusTestSuite) TestRegisterMetrics_EmptyPoolName() {
+	reg, err := register(s.stater, "", WithMeterProvider(s.provider))
+	s.Require().ErrorIs(err, ErrPoolNameEmpty)
+	s.Nil(reg)
+}
+
+func (s *PoolStatusTestSuite) TestRegisterMetrics_NilMeterProviderIsIgnored() {
+	reg, err := register(s.stater, testPoolName, WithMeterProvider(nil))
+	s.Require().NoError(err)
+	s.Require().NoError(reg.Unregister())
+}
+
+func (s *PoolStatusTestSuite) TestRegisterMetrics_Unregister() {
+	reg, err := register(s.stater, testPoolName, WithMeterProvider(s.provider))
+	s.Require().NoError(err)
+
+	rm := s.collectMetrics()
+	s.Require().NotEmpty(rm.ScopeMetrics[0].Metrics)
+
+	s.Require().NoError(reg.Unregister())
+
+	var after metricdata.ResourceMetrics
+	s.Require().NoError(s.reader.Collect(s.ctx, &after))
+	for _, sm := range after.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch d := m.Data.(type) {
+			case metricdata.Sum[int64]:
+				s.Empty(d.DataPoints, m.Name)
+			case metricdata.Sum[float64]:
+				s.Empty(d.DataPoints, m.Name)
+			}
+		}
+	}
 }

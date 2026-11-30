@@ -6,15 +6,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
 type tracePrepareData struct {
-	startTime     time.Time // 16 bytes
+	span          trace.Span
+	startTime     time.Time
 	qMD           *queryMetadata
-	sql           string // 16 bytes
-	statementName string // 16 bytes
+	sql           string
+	statementName string
 }
 
 var pgxOperationPrepare = PGXOperationTypeKey.String("prepare")
@@ -26,25 +26,11 @@ func (dt *dbTracer) TracePrepareStart(
 ) context.Context {
 	qMD := queryMetadataFromSQL(data.SQL)
 
-	spanName := dt.spanName("postgresql.prepare", qMD)
-
-	ctx, span := dt.getTracer().Start(ctx, spanName, trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(
-			dt.infoAttrs...),
-		trace.WithAttributes(
-			pgxOperationPrepare,
-			PGXPrepareStmtNameKey.String(data.Name)),
-	)
-
-	if qMD != nil {
-		span.SetAttributes(
-			SQLCQueryNameKey.String(qMD.name),
-			SQLCQueryCommandKey.String(qMD.command),
-			semconv.DBOperationName(qMD.name),
-		)
-	}
+	ctx, span := dt.startSpan(ctx, dt.spanName("postgresql.prepare", qMD),
+		append(dt.queryAttributes(qMD, data.SQL), pgxOperationPrepare, PGXPrepareStmtNameKey.String(data.Name)))
 
 	return context.WithValue(ctx, dbTracerPrepareCtxKey, &tracePrepareData{
+		span:          span,
 		startTime:     time.Now(),
 		statementName: data.Name,
 		sql:           data.SQL,
@@ -61,34 +47,28 @@ func (dt *dbTracer) TracePrepareEnd(
 	if !ok || traceData == nil {
 		return
 	}
+
 	interval := time.Since(traceData.startTime)
-
-	span := trace.SpanFromContext(ctx)
-	defer span.End()
-
 	dt.recordDBOperationHistogramMetric(ctx, "prepare", traceData.qMD, interval, data.Err)
 
+	dec := dt.decide(ctx, interval, data.Err)
+	dt.setSpanStatus(traceData.span, dec, data.Err)
+	traceData.span.End()
+
+	if !dec.log {
+		return
+	}
+
 	var logAttrs []slog.Attr
-	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
-
-	dt.setSpanStatus(span, level, shouldLog, data.Err)
-
-	if data.Err != nil {
-		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-	} else {
+	if data.Err == nil {
 		logAttrs = append(logAttrs, slog.Bool("alreadyPrepared", data.AlreadyPrepared))
 	}
+	logAttrs = append(logAttrs,
+		slog.String("statementName", traceData.statementName),
+		slog.String("sql", traceData.sql),
+		slog.Duration("time", interval),
+		slog.Uint64("pid", uint64(extractConnectionID(conn))),
+	)
 
-	if shouldLog {
-		logAttrs = append(logAttrs, slog.String("statement_name", traceData.statementName),
-			slog.String("sql", traceData.sql),
-			slog.Duration("time", interval),
-			slog.Uint64("pid", uint64(extractConnectionID(conn))),
-		)
-
-		dt.logger.LogAttrs(ctx, level,
-			"prepare",
-			logAttrs...,
-		)
-	}
+	dt.log(ctx, dec, "prepare", data.Err, logAttrs...)
 }

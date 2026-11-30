@@ -1,7 +1,9 @@
+// Package poolstatus exports pgxpool statistics as OpenTelemetry metrics.
 package poolstatus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,23 +17,21 @@ import (
 const (
 	// instrumentationName is the name of the instrumentation library.
 	instrumentationName = "github.com/uponusolutions/sqlc-pgx-monitoring"
-	// stateKey is an attribute key for the state of a connection (e.g., "used", "idle").
-	stateKey = attribute.Key("state")
 	// reasonKey is an attribute key for the reason a connection was closed (e.g., "lifetime", "idletime").
 	reasonKey = attribute.Key("reason")
 )
 
 var (
-	// stateUsed is an attribute for a connection that is currently in use.
-	stateUsed = stateKey.String("used")
-	// stateIdle is an attribute for a connection that is currently idle.
-	stateIdle = stateKey.String("idle")
 	// reasonLifetime is an attribute for a connection closed due to exceeding its maximum lifetime.
 	reasonLifetime = reasonKey.String("lifetime")
 	// reasonIdleTime is an attribute for a connection closed due to exceeding its maximum idle time.
 	reasonIdleTime = reasonKey.String("idletime")
 )
 
+// ErrPoolNameEmpty is returned by Register if the pool name is empty.
+var ErrPoolNameEmpty = errors.New("pool name is empty")
+
+// Stat is the subset of *pgxpool.Stat that is exported as metrics.
 type Stat interface {
 	AcquireCount() int64
 	AcquireDuration() time.Duration
@@ -48,7 +48,7 @@ type Stat interface {
 	TotalConns() int32
 }
 
-// It is implemented by *pgxpool.Pool.
+// Stater provides pool statistics. It is implemented by *pgxpool.Pool.
 type Stater interface {
 	Stat() *pgxpool.Stat
 }
@@ -67,31 +67,43 @@ type config struct {
 type Option func(*config)
 
 // WithMeterProvider sets the OpenTelemetry MeterProvider to be used for metrics.
-// If not provided, the global MeterProvider will be used.
+// If not provided, the global MeterProvider will be used. A nil provider is
+// ignored.
 func WithMeterProvider(provider metric.MeterProvider) Option {
 	return func(c *config) {
-		c.meter = provider.Meter(
-			instrumentationName,
-		)
+		if provider != nil {
+			c.meter = provider.Meter(instrumentationName)
+		}
 	}
 }
 
-// WithAttributes adds a set of attributes to all registered metrics.
+// WithAttributes adds a set of attributes to all registered metrics. Multiple
+// calls accumulate attributes instead of replacing earlier ones.
 func WithAttributes(attrs ...attribute.KeyValue) Option {
 	return func(c *config) {
-		c.attributes = attrs
+		c.attributes = append(c.attributes, attrs...)
 	}
 }
 
-func Register(stater Stater, opts ...Option) error {
-	return register(newStaterWrapper(stater), opts...)
+// Register registers metrics that observe the statistics of the pool.
+//
+// poolName is reported as the db.client.connection.pool.name attribute on all
+// metrics and must be unique within the application. The OpenTelemetry
+// semantic conventions recommend server.address:server.port/db.namespace.
+//
+// The returned registration should be unregistered once the pool is closed,
+// otherwise the closed pool keeps being observed.
+func Register(stater Stater, poolName string, opts ...Option) (metric.Registration, error) {
+	return register(newStaterWrapper(stater), poolName, opts...)
 }
 
-func register(stater stater, opts ...Option) error {
+func register(stater stater, poolName string, opts ...Option) (metric.Registration, error) {
+	if poolName == "" {
+		return nil, ErrPoolNameEmpty
+	}
+
 	cfg := &config{
-		meter: otel.GetMeterProvider().Meter(
-			instrumentationName,
-		),
+		meter: otel.GetMeterProvider().Meter(instrumentationName),
 	}
 	for _, opt := range opts {
 		opt(cfg)
@@ -99,17 +111,21 @@ func register(stater stater, opts ...Option) error {
 
 	usage, err := dbconv.NewClientConnectionCountObservable(cfg.meter)
 	if err != nil {
-		return fmt.Errorf("failed to create usage metric: %w", err)
+		return nil, fmt.Errorf("failed to create usage metric: %w", err)
 	}
 
 	maxConns, err := dbconv.NewClientConnectionMaxObservable(cfg.meter)
 	if err != nil {
-		return fmt.Errorf("failed to create max connections metric: %w", err)
+		return nil, fmt.Errorf("failed to create max connections metric: %w", err)
 	}
 
-	pending, err := dbconv.NewClientConnectionPendingRequestsObservable(cfg.meter)
+	constructingConns, err := cfg.meter.Int64ObservableUpDownCounter(
+		"pgx.pool.connections.constructing",
+		metric.WithDescription("Number of connections that are currently being constructed."),
+		metric.WithUnit("{connection}"),
+	)
 	if err != nil {
-		return fmt.Errorf("failed to create pending requests metric: %w", err)
+		return nil, fmt.Errorf("failed to create constructing connections metric: %w", err)
 	}
 
 	acquireCount, err := cfg.meter.Int64ObservableCounter(
@@ -118,7 +134,7 @@ func register(stater stater, opts ...Option) error {
 		metric.WithUnit("{request}"),
 	)
 	if err != nil {
-		return fmt.Errorf("failed to create acquire count metric: %w", err)
+		return nil, fmt.Errorf("failed to create acquire count metric: %w", err)
 	}
 
 	canceledAcquireCount, err := cfg.meter.Int64ObservableCounter(
@@ -127,7 +143,7 @@ func register(stater stater, opts ...Option) error {
 		metric.WithUnit("{request}"),
 	)
 	if err != nil {
-		return fmt.Errorf("failed to create canceled acquire count metric: %w", err)
+		return nil, fmt.Errorf("failed to create canceled acquire count metric: %w", err)
 	}
 
 	waitedForAcquireCount, err := cfg.meter.Int64ObservableCounter(
@@ -136,7 +152,7 @@ func register(stater stater, opts ...Option) error {
 		metric.WithUnit("{request}"),
 	)
 	if err != nil {
-		return fmt.Errorf("failed to create waited for acquire count metric: %w", err)
+		return nil, fmt.Errorf("failed to create waited for acquire count metric: %w", err)
 	}
 
 	connsCreated, err := cfg.meter.Int64ObservableCounter(
@@ -145,7 +161,7 @@ func register(stater stater, opts ...Option) error {
 		metric.WithUnit("{connection}"),
 	)
 	if err != nil {
-		return fmt.Errorf("failed to create connections created metric: %w", err)
+		return nil, fmt.Errorf("failed to create connections created metric: %w", err)
 	}
 
 	connsDestroyed, err := cfg.meter.Int64ObservableCounter(
@@ -154,38 +170,43 @@ func register(stater stater, opts ...Option) error {
 		metric.WithUnit("{connection}"),
 	)
 	if err != nil {
-		return fmt.Errorf("failed to create connections destroyed metric: %w", err)
+		return nil, fmt.Errorf("failed to create connections destroyed metric: %w", err)
 	}
 
-	acquireDuration, err := cfg.meter.Float64ObservableCounter(
-		"pgx.pool.acquire.duration",
+	acquireTime, err := cfg.meter.Float64ObservableCounter(
+		"pgx.pool.acquire.time",
 		metric.WithDescription("Total duration of all successful acquires from the pool."),
 		metric.WithUnit("s"),
 	)
 	if err != nil {
-		return fmt.Errorf("failed to create acquire duration metric: %w", err)
+		return nil, fmt.Errorf("failed to create acquire time metric: %w", err)
 	}
 
-	// This is the newly added metric.
-	waitedForAcquireDuration, err := cfg.meter.Float64ObservableCounter(
-		"pgx.pool.acquire.wait.duration",
+	waitedForAcquireTime, err := cfg.meter.Float64ObservableCounter(
+		"pgx.pool.acquire.wait.time",
 		metric.WithDescription("The cumulative time successful acquires from the pool waited for a resource to be released or constructed because the pool was empty."),
 		metric.WithUnit("s"),
 	)
 	if err != nil {
-		return fmt.Errorf("failed to create waited for acquire duration metric: %w", err)
+		return nil, fmt.Errorf("failed to create acquire wait time metric: %w", err)
 	}
 
-	_, err = cfg.meter.RegisterCallback(
+	attrs := append([]attribute.KeyValue{usage.AttrClientConnectionPoolName(poolName)}, cfg.attributes...)
+	obsOpts := metric.WithAttributeSet(attribute.NewSet(attrs...))
+	stateUsed := metric.WithAttributes(usage.AttrClientConnectionState(dbconv.ClientConnectionStateUsed))
+	stateIdle := metric.WithAttributes(usage.AttrClientConnectionState(dbconv.ClientConnectionStateIdle))
+	destroyedLifetime := metric.WithAttributes(reasonLifetime)
+	destroyedIdleTime := metric.WithAttributes(reasonIdleTime)
+
+	reg, err := cfg.meter.RegisterCallback(
 		func(_ context.Context, o metric.Observer) error {
 			stats := stater.Stat()
-			obsOpts := metric.WithAttributes(cfg.attributes...)
 
 			// Gauges
-			o.ObserveInt64(usage.Inst(), int64(stats.AcquiredConns()), metric.WithAttributes(stateUsed), obsOpts)
-			o.ObserveInt64(usage.Inst(), int64(stats.IdleConns()), metric.WithAttributes(stateIdle), obsOpts)
+			o.ObserveInt64(usage.Inst(), int64(stats.AcquiredConns()), obsOpts, stateUsed)
+			o.ObserveInt64(usage.Inst(), int64(stats.IdleConns()), obsOpts, stateIdle)
 			o.ObserveInt64(maxConns.Inst(), int64(stats.MaxConns()), obsOpts)
-			o.ObserveInt64(pending.Inst(), int64(stats.ConstructingConns()), obsOpts)
+			o.ObserveInt64(constructingConns, int64(stats.ConstructingConns()), obsOpts)
 
 			// Counters
 			o.ObserveInt64(acquireCount, stats.AcquireCount(), obsOpts)
@@ -193,25 +214,23 @@ func register(stater stater, opts ...Option) error {
 			o.ObserveInt64(waitedForAcquireCount, stats.EmptyAcquireCount(), obsOpts)
 			o.ObserveInt64(connsCreated, stats.NewConnsCount(), obsOpts)
 
-			o.ObserveInt64(connsDestroyed, stats.MaxLifetimeDestroyCount(), metric.WithAttributes(reasonLifetime), obsOpts)
-			o.ObserveInt64(connsDestroyed, stats.MaxIdleDestroyCount(), metric.WithAttributes(reasonIdleTime), obsOpts)
+			o.ObserveInt64(connsDestroyed, stats.MaxLifetimeDestroyCount(), obsOpts, destroyedLifetime)
+			o.ObserveInt64(connsDestroyed, stats.MaxIdleDestroyCount(), obsOpts, destroyedIdleTime)
 
-			// Duration Counters
-			o.ObserveFloat64(acquireDuration, stats.AcquireDuration().Seconds(), obsOpts)
-			// Observe the newly added metric.
-			o.ObserveFloat64(waitedForAcquireDuration, stats.EmptyAcquireWaitTime().Seconds(), obsOpts)
+			// Duration counters
+			o.ObserveFloat64(acquireTime, stats.AcquireDuration().Seconds(), obsOpts)
+			o.ObserveFloat64(waitedForAcquireTime, stats.EmptyAcquireWaitTime().Seconds(), obsOpts)
 
 			return nil
 		},
-		// Register all instruments with the callback.
-		usage.Inst(), maxConns.Inst(), pending.Inst(), acquireCount, canceledAcquireCount, waitedForAcquireCount,
-		connsCreated, connsDestroyed, acquireDuration, waitedForAcquireDuration,
+		usage.Inst(), maxConns.Inst(), constructingConns, acquireCount, canceledAcquireCount, waitedForAcquireCount,
+		connsCreated, connsDestroyed, acquireTime, waitedForAcquireTime,
 	)
 	if err != nil {
-		return fmt.Errorf("failed to register metric callback: %w", err)
+		return nil, fmt.Errorf("failed to register metric callback: %w", err)
 	}
 
-	return nil
+	return reg, nil
 }
 
 type staterWrapper struct {
@@ -221,6 +240,7 @@ type staterWrapper struct {
 func (s *staterWrapper) Stat() Stat {
 	return s.s.Stat()
 }
+
 func newStaterWrapper(stater Stater) stater {
 	return &staterWrapper{
 		s: stater,
