@@ -1,8 +1,8 @@
 # sqlc-pgx-monitoring
 
 ![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)
-[![Latest Release](https://img.shields.io/github/v/release/amirsalarsafaei/sqlc-pgx-monitoring)](https://github.com/amirsalarsafaei/sqlc-pgx-monitoring/releases/latest)
-[![codecov](https://codecov.io/github/amirsalarsafaei/sqlc-pgx-monitoring/graph/badge.svg?token=NT5PXGLJMS)](https://codecov.io/github/amirsalarsafaei/sqlc-pgx-monitoring)
+[![Latest Release](https://img.shields.io/github/v/release/uponusolutions/sqlc-pgx-monitoring)](https://github.com/uponusolutions/sqlc-pgx-monitoring/releases/latest)
+[![codecov](https://codecov.io/github/uponusolutions/sqlc-pgx-monitoring/graph/badge.svg)](https://codecov.io/github/uponusolutions/sqlc-pgx-monitoring)
 
 `sqlc-pgx-monitoring` is a Go package that offers powerful query time monitoring and logging capabilities for applications using the popular `pgx` and `sqlc` libraries in Golang. If you want to gain insights into the performance of your PostgreSQL database queries and ensure the reliability of your application, this package is a valuable addition to your toolset.
 
@@ -48,13 +48,13 @@
 To get started with `sqlc-pgx-monitoring`, you can simply use `go get`:
 
 ```shell
-go get github.com/amirsalarsafaei/sqlc-pgx-monitoring@latest
+go get github.com/uponusolutions/sqlc-pgx-monitoring@latest
 ```
 
 This will install the latest released version. You can also specify a particular version if needed:
 
 ```shell
-go get github.com/amirsalarsafaei/sqlc-pgx-monitoring@v1.7.1
+go get github.com/uponusolutions/sqlc-pgx-monitoring@v1.8.1
 ```
 
 ## Usage
@@ -64,7 +64,7 @@ To begin using `sqlc-pgx-monitoring` in your Go project, follow these basic step
 1. Import the package:
 
    ```go
-   import "github.com/amirsalarsafaei/sqlc-pgx-monitoring/dbtracer"
+   import "github.com/uponusolutions/sqlc-pgx-monitoring/dbtracer"
    ```
 
 2. Before creating connection or connection pool, assign dbTracer in your connection config:
@@ -92,7 +92,9 @@ The `NewDBTracer` function accepts various options to customize its behavior:
 #### Logging Options
 
 - `WithLogger(logger *slog.Logger)`: Sets a custom structured logger for query logging
-- `WithShouldLog(shouldLog ShouldLog)`: Configures when to log based on error conditions
+- `WithDecider(decider Decider)`: Decides per operation whether to log and at which level, based on
+  context, duration and error. When it returns `false`, the operation is neither logged nor is the span
+  error recorded / span status set.
 - `WithLogArgs(enabled bool)`: Enables/disables logging of query arguments
 - `WithLogArgsLenLimit(limit int)`: Sets maximum length for logged arguments
 
@@ -105,17 +107,6 @@ The `NewDBTracer` function accepts various options to customize its behavior:
   `postgresql.query GetUser`, `postgresql.batch GetUser`, and `postgresql.batch.query GetUser` instead of the
   generic `postgresql.query` / `postgresql.batch`. This makes queries and batches easy to tell apart when
   scrolling through spans in tools like Grafana or Jaeger.
-- `WithLatencyHistogramConfig(name, unit, description string)`: Configures the latency histogram properties
-  ```go
-  dbtracer.NewDBTracer(
-      "database_name",
-      dbtracer.WithLatencyHistogramConfig(
-          "custom_histogram_name",
-          "ms",
-          "Custom histogram description",
-      ),
-  )
-  ```
 
 #### Example Usage
 
@@ -131,8 +122,11 @@ tracer := dbtracer.NewDBTracer(
     dbtracer.WithTraceProvider(tp),
     dbtracer.WithLogArgs(true),
     dbtracer.WithLogArgsLenLimit(1000),
-    dbtracer.WithShouldLog(func(err error) bool {
-        return err != nil // Only log when there's an error
+    dbtracer.WithDecider(func(_ context.Context, _ time.Duration, err error) (slog.Level, bool) {
+        if err != nil {
+            return slog.LevelError, true // Only log when there's an error
+        }
+        return slog.LevelInfo, false
     }),
 )
 ```
@@ -145,7 +139,7 @@ To enable comprehensive pool monitoring with OpenTelemetry metrics, you need to 
 
 ```go
 import (
-    "github.com/amirsalarsafaei/sqlc-pgx-monitoring/poolstatus"
+    "github.com/uponusolutions/sqlc-pgx-monitoring/poolstatus"
 )
 
 // After creating your pgxpool

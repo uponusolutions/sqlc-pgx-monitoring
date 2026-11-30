@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -58,8 +57,8 @@ func (dt *dbTracer) TracePrepareEnd(
 	conn *pgx.Conn,
 	data pgx.TracePrepareEndData,
 ) {
-	traceData := ctx.Value(dbTracerPrepareCtxKey).(*tracePrepareData)
-	if traceData == nil {
+	traceData, ok := ctx.Value(dbTracerPrepareCtxKey).(*tracePrepareData)
+	if !ok || traceData == nil {
 		return
 	}
 	interval := time.Since(traceData.startTime)
@@ -72,15 +71,11 @@ func (dt *dbTracer) TracePrepareEnd(
 	var logAttrs []slog.Attr
 	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
+	dt.setSpanStatus(span, level, shouldLog, data.Err)
+
 	if data.Err != nil {
-		dt.recordSpanError(span, level == slog.LevelError, data.Err)
 		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
 	} else {
-		if level == slog.LevelError {
-			span.SetStatus(codes.Error, "")
-		} else {
-			span.SetStatus(codes.Ok, "")
-		}
 		logAttrs = append(logAttrs, slog.Bool("alreadyPrepared", data.AlreadyPrepared))
 	}
 

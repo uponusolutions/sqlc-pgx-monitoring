@@ -2,15 +2,15 @@ module examples
 
 go 1.26.0
 
-replace github.com/amirsalarsafaei/sqlc-pgx-monitoring => ../
+replace github.com/uponusolutions/sqlc-pgx-monitoring => ../
 
 require (
-	github.com/amirsalarsafaei/sqlc-pgx-monitoring v1.7.5
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/prometheus/client_golang v1.24.1
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.44.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.44.0
+	github.com/uponusolutions/sqlc-pgx-monitoring v1.8.1
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0

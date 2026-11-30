@@ -22,7 +22,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
-	"github.com/amirsalarsafaei/sqlc-pgx-monitoring/dbtracer"
+	"github.com/uponusolutions/sqlc-pgx-monitoring/dbtracer"
 
 	"examples/db"
 	"examples/db/entities/integration_test"

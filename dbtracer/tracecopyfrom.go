@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -37,8 +36,8 @@ func (dt *dbTracer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pg
 }
 
 func (dt *dbTracer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromEndData) {
-	copyFromData := ctx.Value(dbTracerCopyFromCtxKey).(*traceCopyFromData)
-	if copyFromData == nil {
+	copyFromData, ok := ctx.Value(dbTracerCopyFromCtxKey).(*traceCopyFromData)
+	if !ok || copyFromData == nil {
 		return
 	}
 	interval := time.Since(copyFromData.startTime)
@@ -51,15 +50,11 @@ func (dt *dbTracer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, data p
 	var logAttrs []slog.Attr
 	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
+	dt.setSpanStatus(span, level, shouldLog, data.Err)
+
 	if data.Err != nil {
-		dt.recordSpanError(span, level == slog.LevelError, data.Err)
 		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
 	} else {
-		if level == slog.LevelError {
-			span.SetStatus(codes.Error, "")
-		} else {
-			span.SetStatus(codes.Ok, "")
-		}
 		logAttrs = append(logAttrs, slog.Int64("rowCount", data.CommandTag.RowsAffected()))
 	}
 

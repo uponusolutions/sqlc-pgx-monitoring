@@ -14,7 +14,7 @@ import (
 
 const (
 	// instrumentationName is the name of the instrumentation library.
-	instrumentationName = "github.com/amirsalarsafaei/sqlc-pgx-monitoring"
+	instrumentationName = "github.com/uponusolutions/sqlc-pgx-monitoring"
 	// stateKey is an attribute key for the state of a connection (e.g., "used", "idle").
 	stateKey = attribute.Key("state")
 	// reasonKey is an attribute key for the reason a connection was closed (e.g., "lifetime", "idletime").

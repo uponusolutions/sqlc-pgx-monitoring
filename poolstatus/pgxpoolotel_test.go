@@ -139,7 +139,7 @@ func (s *PoolStatusTestSuite) collectMetrics() metricdata.ResourceMetrics {
 
 func (s *PoolStatusTestSuite) assertAllMetrics(scopeMetrics metricdata.ScopeMetrics, stats Stat, commonAttrs []attribute.KeyValue) {
 	s.T().Helper()
-	assert.Equal(s.T(), "github.com/amirsalarsafaei/sqlc-pgx-monitoring", scopeMetrics.Scope.Name)
+	assert.Equal(s.T(), "github.com/uponusolutions/sqlc-pgx-monitoring", scopeMetrics.Scope.Name)
 	require.NotEmpty(s.T(), scopeMetrics.Metrics, "should have registered metrics")
 
 	metrics := scopeMetrics.Metrics

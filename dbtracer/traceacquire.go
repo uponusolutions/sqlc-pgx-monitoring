@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -33,8 +32,8 @@ func (dt *dbTracer) TraceAcquireStart(ctx context.Context, pool *pgxpool.Pool, d
 
 // TraceAcquireEnd implements Tracer.
 func (dt *dbTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
-	traceData := ctx.Value(dbTracerAcquireCtxKey).(*traceAcquireData)
-	if traceData == nil {
+	traceData, ok := ctx.Value(dbTracerAcquireCtxKey).(*traceAcquireData)
+	if !ok || traceData == nil {
 		return
 	}
 	interval := time.Since(traceData.startTime)
@@ -45,24 +44,15 @@ func (dt *dbTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, dat
 	var logAttrs []slog.Attr
 	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
+	dt.setSpanStatus(span, level, shouldLog, data.Err)
+
 	if data.Err != nil {
-		span.RecordError(data.Err)
 		logAttrs = append(logAttrs, slog.String("error", data.Err.Error()))
-		if level == slog.LevelError {
-			span.SetStatus(codes.Error, data.Err.Error())
-		} else {
-			span.SetStatus(codes.Ok, "")
-		}
-	} else {
-		if level == slog.LevelError {
-			span.SetStatus(codes.Error, "")
-		} else {
-			span.SetStatus(codes.Ok, "")
-		}
 	}
-	dt.connAcquireCounter.Add(ctx, 1, metric.WithAttributes(
-		pgxPoolConnOperationAcquire,
-	))
+	dt.connAcquireCounter.Add(ctx, 1,
+		metric.WithAttributes(dt.infoAttrs...),
+		metric.WithAttributes(pgxPoolConnOperationAcquire),
+	)
 
 	dt.acquireConnectionHist.Record(ctx, interval.Seconds(),
 		metric.WithAttributes(dt.infoAttrs...))

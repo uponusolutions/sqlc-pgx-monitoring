@@ -8,7 +8,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 
-	"github.com/amirsalarsafaei/sqlc-pgx-monitoring/dbtracer"
+	"github.com/uponusolutions/sqlc-pgx-monitoring/dbtracer"
 )
 
 type TelemetrySuite struct {

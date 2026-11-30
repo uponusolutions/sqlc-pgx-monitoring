@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 
-	"github.com/amirsalarsafaei/sqlc-pgx-monitoring/dbtracer"
+	"github.com/uponusolutions/sqlc-pgx-monitoring/dbtracer"
 
 	"examples/db/entities/integration_test"
 )

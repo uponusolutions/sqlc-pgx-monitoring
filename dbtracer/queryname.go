@@ -7,15 +7,16 @@ import (
 // sqlc queries are declared after a sql command in the form of -- name: TheQueryName :type
 var queryNameRegex = regexp.MustCompile(`^(?:--|/\*)\s+name:\s+(?P<name>\w+) :(?P<command>\w+)`)
 
-type queryMetadata struct{
-	name string
+type queryMetadata struct {
+	name    string
 	command string
 }
 
-func queryMetadataFromSQL(sql string) (*queryMetadata) {
-	if !queryNameRegex.MatchString(sql) {
+func queryMetadataFromSQL(sql string) *queryMetadata {
+	m := queryNameRegex.FindStringSubmatch(sql)
+	if m == nil {
 		return nil
 	}
 
-	return &queryMetadata{name: queryNameRegex.FindStringSubmatch(sql)[1], command: queryNameRegex.FindStringSubmatch(sql)[2]}
+	return &queryMetadata{name: m[1], command: m[2]}
 }

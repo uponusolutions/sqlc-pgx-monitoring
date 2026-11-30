@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -31,8 +30,8 @@ func (dt *dbTracer) TraceConnectStart(ctx context.Context, data pgx.TraceConnect
 }
 
 func (dt *dbTracer) TraceConnectEnd(ctx context.Context, data pgx.TraceConnectEndData) {
-	traceData := ctx.Value(dbTracerConnectCtxKey).(*traceConnectData)
-	if traceData == nil {
+	traceData, ok := ctx.Value(dbTracerConnectCtxKey).(*traceConnectData)
+	if !ok || traceData == nil {
 		return
 	}
 
@@ -46,15 +45,10 @@ func (dt *dbTracer) TraceConnectEnd(ctx context.Context, data pgx.TraceConnectEn
 	var logAttrs []slog.Attr
 	level, shouldLog := dt.shouldLog(ctx, interval, data.Err)
 
+	dt.setSpanStatus(span, level, shouldLog, data.Err)
+
 	if data.Err != nil {
-		dt.recordSpanError(span, level == slog.LevelError, data.Err)
 		logAttrs = append(logAttrs, slog.Any("error", data.Err))
-	} else {
-		if level == slog.LevelError {
-			span.SetStatus(codes.Error, "")
-		} else {
-			span.SetStatus(codes.Ok, "")
-		}
 	}
 
 	if shouldLog {

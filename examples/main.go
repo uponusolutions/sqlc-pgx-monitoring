@@ -26,7 +26,7 @@ import (
 	"examples/db"
 	"examples/db/entities/exampletable"
 
-	"github.com/amirsalarsafaei/sqlc-pgx-monitoring/poolstatus"
+	"github.com/uponusolutions/sqlc-pgx-monitoring/poolstatus"
 )
 
 // setupTelemetry initializes OpenTelemetry tracing and metrics

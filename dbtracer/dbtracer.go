@@ -67,7 +67,7 @@ func NewDBTracer(
 	}
 
 	optCtx := optionCtx{
-		name: "github.com/amirsalarsafaei/sqlc-pgx-monitoring",
+		name: "github.com/uponusolutions/sqlc-pgx-monitoring",
 		decider: func(_ context.Context, _ time.Duration, _ error) (slog.Level, bool) {
 			return slog.LevelInfo, true
 		},
@@ -155,20 +155,34 @@ const (
 	dbTracerAcquireCtxKey
 )
 
-func (dt *dbTracer) recordSpanError(span trace.Span, statusError bool, err error) {
-	if err == nil {
-		return
-	}
-	span.RecordError(err)
-	if statusError {
-		span.SetStatus(codes.Error, err.Error())
-	} else {
-		span.SetStatus(codes.Ok, "")
+// setSpanStatus records the error on the span and sets the span status based
+// on the decider's result. If the decider decided not to log (shouldLog is
+// false), neither the error is recorded nor the status is set. The postgres
+// error code attribute is always attached if available.
+func (dt *dbTracer) setSpanStatus(span trace.Span, level slog.Level, shouldLog bool, err error) {
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			span.SetAttributes(DBStatusCodeKey.String(pgErr.Code))
+		}
 	}
 
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		span.SetAttributes(DBStatusCodeKey.String(pgErr.Code))
+	if !shouldLog {
+		return
+	}
+
+	if err != nil {
+		span.RecordError(err)
+	}
+
+	if level == slog.LevelError {
+		var desc string
+		if err != nil {
+			desc = err.Error()
+		}
+		span.SetStatus(codes.Error, desc)
+	} else {
+		span.SetStatus(codes.Ok, "")
 	}
 }
 

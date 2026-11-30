@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/amirsalarsafaei/sqlc-pgx-monitoring/dbtracer"
+	"github.com/uponusolutions/sqlc-pgx-monitoring/dbtracer"
 )
 
 type DBConfig struct {
