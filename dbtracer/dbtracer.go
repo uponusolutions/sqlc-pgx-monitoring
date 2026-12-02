@@ -227,32 +227,27 @@ func (dt *dbTracer) log(ctx context.Context, dec decision, msg string, err error
 	dt.logger.LogAttrs(ctx, dec.level, msg, attrs...)
 }
 
-// setSpanStatus records the error on the span and sets the span status to
-// error if the decision's level is slog.LevelError. Following the
-// OpenTelemetry spec for instrumentation libraries, the status is left unset
-// otherwise. If the Decider decided not to log, neither the error is recorded
-// nor the status set. The postgres error code attribute is always attached if
-// available.
+// setSpanStatus marks the span as failed if the Decider decided to log the
+// operation at slog.LevelError: it records the error on the span and sets the
+// span status to error. Following the OpenTelemetry spec for instrumentation
+// libraries, the span is left untouched otherwise, so an error the Decider
+// reports at a lower level, for example as a slow query, is only logged. The
+// postgres error code attribute is always attached if available.
 func (dt *dbTracer) setSpanStatus(span trace.Span, dec decision, err error) {
 	if code := pgErrorCode(err); code != "" {
 		span.SetAttributes(DBStatusCodeKey.String(code))
 	}
 
-	if !dec.record {
+	if !dec.record || dec.level != slog.LevelError {
 		return
 	}
 
+	var desc string
 	if err != nil {
 		span.RecordError(err)
+		desc = err.Error()
 	}
-
-	if dec.level == slog.LevelError {
-		var desc string
-		if err != nil {
-			desc = err.Error()
-		}
-		span.SetStatus(codes.Error, desc)
-	}
+	span.SetStatus(codes.Error, desc)
 }
 
 // pgErrorCode returns the SQLSTATE code of err if it wraps a *pgconn.PgError,

@@ -98,8 +98,10 @@ The `NewDBTracer` function accepts various options to customize its behavior:
 - `WithLogger(logger *slog.Logger)`: Sets a custom structured logger for query logging
 - `WithDecider(decider Decider)`: Decides per operation whether to log and at which level, based on
   context, duration and error. When it returns `false`, the operation is neither logged nor is the span
-  error recorded / span status set. A level of `slog.LevelError` marks the span as failed; any other level
-  leaves the span status unset, as the OpenTelemetry spec asks of instrumentation libraries. Defaults to
+  error recorded / span status set. A level of `slog.LevelError` marks the span as failed: the error is
+  recorded on the span and the status set to error. Any other level only logs the operation and leaves the
+  span untouched, as the OpenTelemetry spec asks of instrumentation libraries, so an expected error can
+  still be logged as a slow query without failing its span. Defaults to
   `DefaultDecider`, which logs everything and uses `slog.LevelError` for failed operations. A line is only
   logged if the logger is enabled for the returned level; log attributes are not built otherwise.
 - `WithLogArgs(enabled bool)`: Enables/disables logging of query arguments (the `args` attribute). Defaults to `true`.

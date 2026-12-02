@@ -11,9 +11,11 @@ import (
 
 // Decider decides for every traced operation at which level it is logged and
 // whether it is logged at all. If it returns false, the operation is not
-// logged and its span gets neither the error recorded nor a status set. A
-// level of slog.LevelError marks the span status as error, any other level
-// leaves the status unset.
+// logged and its span gets neither the error recorded nor a status set. If it
+// returns true with slog.LevelError, the error is recorded on the span and the
+// span status set to error. Any other level leaves the span untouched, so a
+// Decider can log a failed operation, for example as slow, without marking its
+// span as failed.
 //
 // Even if the Decider returns true, the operation is only logged if the
 // configured logger is enabled for the returned level.

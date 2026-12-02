@@ -99,6 +99,26 @@ func (s *DBTracerSuite) TestDisabledLogLevelSkipsLogButRecordsSpanError() {
 	s.Len(spans[0].Events(), 1)
 }
 
+func (s *DBTracerSuite) TestErrorBelowErrorLevelIsOnlyLogged() {
+	// The Decider reports the error as a slow query only.
+	tracer, buf := s.newTracerWithLogBuffer(slog.LevelInfo,
+		WithDecider(func(context.Context, time.Duration, error) (slog.Level, bool) {
+			return slog.LevelWarn, true
+		}))
+	pgErr := &pgconn.PgError{Severity: "ERROR", Code: "23505", Message: "duplicate key value"}
+
+	s.runQuery(tracer, pgErr)
+
+	s.Contains(buf.String(), "level=WARN")
+	s.Contains(buf.String(), "duplicate key value")
+
+	spans := s.spanRecorder.Ended()
+	s.Require().Len(spans, 1)
+	s.Equal(codes.Unset, spans[0].Status().Code)
+	s.Empty(spans[0].Events())
+	s.Equal("23505", s.attributesToMap(spans[0].Attributes())[DBStatusCodeKey].AsString())
+}
+
 func (s *DBTracerSuite) TestLoggerLevelFiltersSuccessfulQueries() {
 	tracer, buf := s.newTracerWithLogBuffer(slog.LevelWarn)
 
